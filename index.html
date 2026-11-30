@@ -82,6 +82,26 @@
   .msg{background:var(--nuit);color:#fff;padding:9px 14px;border-radius:4px;font-size:13.5px}
   .msg.erreur{background:var(--carmin)}
   .cache{display:none}
+  /* compteur de justificatifs (30/11/2026) */
+  .charge{margin-top:12px;padding:10px 12px;border:1px solid var(--trait);border-radius:8px;background:var(--papier)}
+  .charge.manque{border-color:var(--carmin)}
+  .charge .ligne input{min-width:200px}
+  .compteur{display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+  .compteur svg{flex:none}
+  .compteur .resume{font-size:14px;line-height:1.5}
+  .pastille-c{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:middle}
+  .pastille-c.grave{background:var(--carmin)}.pastille-c.ordinaire{background:var(--orange)}
+  .listes-c h4{margin:14px 0 6px;font-size:14px}
+  .listes-c .bloc{border:1px solid var(--trait);border-radius:6px;padding:8px 10px;margin:0 0 8px;background:var(--papier)}
+  .listes-c .bloc .tete{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-weight:600}
+  .listes-c .bloc .tete small{font-weight:400;color:var(--gris)}
+  .listes-c ul{margin:6px 0 0;padding-left:18px}
+  .listes-c li{margin:3px 0}
+  .listes-c .main{color:var(--canard);font-size:12px}
+  .btn.petit{padding:3px 9px;font-size:12px}
+  .rapport-client{margin-top:8px;font-size:13px;line-height:1.6}
+  .rapport-client .bloque{color:var(--carmin)}
+  .accord{margin-top:8px;padding:8px 10px;border-left:3px solid var(--orange);background:#FFF7EC;font-size:13px}
   @media (max-width:640px){ td.nom{max-width:140px} main{padding:12px 8px 60px} }
   @media (prefers-reduced-motion:reduce){ *{transition:none!important} }
 </style>
@@ -104,6 +124,17 @@
       <button class="btn" id="btn-ouvrir" type="button">Ouvrir le dossier</button>
     </div>
     <p id="dossier-ouvert" class="cache"></p>
+    <div id="charge" class="charge cache">
+      <b>Notaire en charge et numéro de dossier</b>
+      <p class="aide" style="margin:4px 0 8px">Obligatoires pour travailler le dossier (règle commune à FUSION et MARTEAU) : rien d'autre ne s'affiche tant qu'ils manquent.</p>
+      <div class="ligne">
+        <input type="text" id="charge-nom" placeholder="Notaire en charge (nom)" aria-label="Notaire en charge">
+        <input type="email" id="charge-courriel" placeholder="Courriel du notaire en charge" aria-label="Courriel du notaire en charge">
+        <input type="text" id="charge-kivia" placeholder="N° de dossier Kivia" aria-label="Numéro de dossier Kivia" maxlength="40">
+        <button class="btn" id="btn-charge" type="button">Enregistrer</button>
+      </div>
+      <p id="charge-etat" class="aide" style="margin:6px 0 0"></p>
+    </div>
   </section>
 
   <section id="sec-pieces" class="cache">
@@ -169,6 +200,12 @@
     <p class="aide" id="voyant-regle"></p>
   </section>
 
+  <section id="sec-compteur" class="cache">
+    <h2>Justificatifs</h2>
+    <div id="compteur"></div>
+    <div id="listes-compteur" class="listes-c cache"></div>
+  </section>
+
   <section id="sec-restitution" class="cache restitution">
     <h2>Restitution</h2>
     <div class="ligne" style="margin-bottom:10px">
@@ -177,6 +214,7 @@
       <button class="btn second" data-sortie="pdf-interne" type="button">PDF, version interne</button>
       <button class="btn second" data-sortie="pdf-client" type="button">PDF, version client</button>
     </div>
+    <div id="rapport-client" class="rapport-client"></div>
     <div id="restitution"></div>
   </section>
 </main>
@@ -225,7 +263,10 @@ const etat = {
   lots:[],               // {numero, designation}
   vente:{date:null, origine:null, promesse:null},
   interlocuteurs:{nom:"", courriel:""},
-  analyse:{reglement:null, pieces:{}, seuilImpayes:15}   // pieces : résultat par identifiant Drive
+  analyse:{reglement:null, pieces:{}, seuilImpayes:15},   // pieces : résultat par identifiant Drive
+  charge:{nom:"", courriel:"", kivia:""},   // 30/11/2026 — notaire en charge et numéro Kivia, obligatoires
+  compteur:{seuil:85, gestes:{}, levee:null, accord:null, versions:0, reclamees:{}, journal:[]},   // 30/11/2026 — compteur de justificatifs
+  moi:""   // courriel du compte Drive connecté
 };
 
 /* ---------- utilitaires ---------- */
@@ -419,7 +460,7 @@ function enregistrer(){
   clearTimeout(minuterie);
   minuterie = setTimeout(async () => {
     if(!etat.dossier || !driveConnecte()) return;
-    const contenu = {version:2, maj: new Date().toISOString(), pieces: etat.pieces, lots: etat.lots, vente: etat.vente, interlocuteurs: etat.interlocuteurs, analyse: etat.analyse};
+    const contenu = {version:2, maj: new Date().toISOString(), pieces: etat.pieces, lots: etat.lots, vente: etat.vente, interlocuteurs: etat.interlocuteurs, analyse: etat.analyse, charge: etat.charge, compteur: etat.compteur};
     const blob = new Blob([JSON.stringify(contenu, null, 1)], {type:"application/json"});
     try{
       if(etat.dossier.etatId) await driveRemplacer(etat.dossier.etatId, blob);
@@ -444,6 +485,7 @@ async function ouvrirDossier(){
     const coproId = await driveAssurerDossier(NOM_SOUS_DOSSIER, id);
     etat.dossier = {id, nom: info.name, lien: info.webViewLink, coproId, etatId: null};
     etat.pieces = []; etat.lots = []; etat.vente = {date:null, origine:null}; etat.analyse = {reglement:null, pieces:{}, seuilImpayes:15}; etat.interlocuteurs = {nom:"", courriel:""};
+    etat.charge = {nom:"", courriel:"", kivia:""}; etat.compteur = {seuil:85, gestes:{}, levee:null, accord:null, versions:0, reclamees:{}, journal:[]};
     const fichiers = await driveEnfants(coproId);
     const fEtat = fichiers.find(f => f.name === NOM_ETAT);
     if(fEtat){
@@ -453,6 +495,8 @@ async function ouvrirDossier(){
         etat.pieces = j.pieces || []; etat.lots = j.lots || []; etat.vente = j.vente || etat.vente;
         if(j.analyse) etat.analyse = Object.assign(etat.analyse, j.analyse);
         if(j.interlocuteurs) etat.interlocuteurs = j.interlocuteurs;
+        if(j.charge) etat.charge = Object.assign(etat.charge, j.charge);
+        if(j.compteur) etat.compteur = Object.assign(etat.compteur, j.compteur);
       }catch(e){ signaler("État enregistré illisible, reprise depuis les fichiers.", true); }
     }
     // Pièces présentes dans le sous-dossier mais inconnues de l'état (déposées à la main dans le Drive) : on les lit.
@@ -466,7 +510,9 @@ async function ouvrirDossier(){
     $("sous-titre").textContent = info.name;
     $("dossier-ouvert").className = "";
     $("dossier-ouvert").innerHTML = 'Dossier ouvert : <a class="lien-dossier" href="' + esc(info.webViewLink) + '" target="_blank" rel="noopener">' + esc(info.name) + '</a>';
-    ["sec-pieces","sec-lots","sec-interlocuteurs","sec-controles","sec-analyse","sec-voyant","sec-restitution"].forEach(s => $(s).classList.remove("cache"));
+    $("charge").classList.remove("cache");
+    chargeAfficher();   // 30/11/2026 — les autres rubriques ne s'ouvrent qu'avec le notaire en charge et le numéro Kivia
+    courrielMoi();
     rendre();
     if(nouvelles.length) enregistrer();
   }catch(e){ signaler(e.message, true); }
@@ -814,6 +860,7 @@ function rendreAnalyse(){
   $("seuil-impayes").value = etat.analyse.seuilImpayes || 15;
 
   $("restitution").innerHTML = blocsEcran(construire("interne"));
+  try{ compteurRendre(); }catch(e){ console.warn("Compteur :", e); }
 }
 function premier2(liste, f){ for(const r of liste){ const v = f(r); if(v) return v; } return null; }
 
@@ -859,7 +906,17 @@ function construire(version){
   const interne = version === "interne";
   const B = [], add = (s, t, x) => B.push(Object.assign({s, t}, x || {}));
   const S = synthese(), R = etat.analyse.reglement, attention = [];
+  const C = compteurCalcul(), incomplet = C.pct < 100, attendues = compteurPiecesAttendues(C);
   add("titre", "Analyse de la copropriété" + (etat.dossier ? " — " + etat.dossier.nom : ""));
+  if(interne){
+    add("p", "Justificatifs : " + C.pct + " % des informations justifiées" + (C.incompletes ? " ; " + C.incompletes + " information" + (C.incompletes > 1 ? "s" : "") + " incomplète" + (C.incompletes > 1 ? "s" : "") + ", dont " + C.divergences + " divergence" + (C.divergences > 1 ? "s" : "") : "") + (C.main ? " ; dont " + C.main + " validée" + (C.main > 1 ? "s" : "") + " à la main" : "") + ".", {gras: true});
+    if(C.sans.length){ add("sous", "Informations sans pièce"); compteurParPiece(C).forEach(g => add("puce", g.piece + " — " + g.items.map(x => x.libelle).join(" ; "))); }
+    if(C.divs.length){ add("sous", "Sources divergentes"); C.divs.forEach(x => add("alerte", x.libelle + (x.detail ? " : " + x.detail : ""), {c: x.grave ? "rouge" : "orange"})); }
+  }else{
+    const v = (etat.compteur.versions || 0) + 1;
+    add("p", "Version " + v + " du " + frDepuisISO(isoDepuisDate(new Date())) + ", " + (incomplet ? "provisoire" : "définitive") + ".", {gras: true});
+    if(incomplet && attendues.length) add("p", "RAPPORT PROVISOIRE : à la date d'édition, nous sommes dans l'attente de " + attendues.length + " pièce" + (attendues.length > 1 ? "s" : "") + ", listée" + (attendues.length > 1 ? "s" : "") + " en fin de rapport.", {gras: true, ancre: "pieces-attendues"});
+  }
   add("note", interne
     ? "Version interne, produite le " + frDepuisISO(isoDepuisDate(new Date())) + ". Les mentions colorées sont des indications de travail."
     : "Document établi le " + frDepuisISO(isoDepuisDate(new Date())) + " sur la base des seules pièces communiquées à l'office.");
@@ -953,9 +1010,11 @@ function construire(version){
     if(manquantes.length) manquantes.forEach(m => add("alerte", m.charAt(0).toUpperCase() + m.slice(1) + ".", {c:"jaune"}));
     else add("p", "Toutes les pièces attendues sont au dossier.");
   }else{
+    if(C.divs.some(x => x.grave)){ add("partie", "Points appelant votre attention en priorité"); C.divs.filter(x => x.grave).forEach(x => add("puce", x.client || x.libelle)); }
     add("partie", "Points appelant votre attention");
     if(attention.length) attention.forEach(a => add("puce", a.t)); else add("p", "Les pièces communiquées ne font apparaître aucun point particulier.");
     if(manquantes.length){ add("partie", "Pièces non communiquées"); add("p", "L'analyse ci-dessus ne tient pas compte des pièces suivantes, qui n'ont pas été communiquées :"); manquantes.forEach(m => add("puce", m.charAt(0).toUpperCase() + m.slice(1) + ".")); }
+    if(incomplet && attendues.length){ add("partie", "Pièces attendues", {id: "pieces-attendues"}); attendues.forEach(m => add("puce", m)); }
   }
   return B;
 }
@@ -980,15 +1039,16 @@ function blocsEcran(B){
 }
 function blocsImpression(B, interne){
   const css = "body{font-family:Georgia,'Times New Roman',serif;font-size:11.5pt;line-height:1.5;color:#111;margin:22mm 18mm}h1{font-size:18pt;margin:0 0 4mm;color:#0F2238}h2{font-size:14pt;margin:9mm 0 3mm;color:#0F2238;border-bottom:1px solid #33838B;padding-bottom:1mm}h3{font-size:12pt;margin:6mm 0 2mm;color:#33838B}p{margin:0 0 2.6mm;text-align:justify}.note{color:#666;font-style:italic}.zone{margin:0 0 3mm}.zone .ref{color:#666;font-size:10pt}table{border-collapse:collapse;margin:2mm 0 4mm;font-size:10.5pt;width:100%}td,th{border:1px solid #bbb;padding:3px 7px;text-align:left;vertical-align:top}th{background:#EEF1F4}.alerte{padding:3px 8px;margin:0 0 1.5mm;font-family:'Segoe UI',system-ui,sans-serif;font-size:10pt;border-left:5px solid;-webkit-print-color-adjust:exact;print-color-adjust:exact}.pied{color:#666;font-size:9.5pt;margin-top:10mm}";
-  let h = "<!doctype html><html lang='fr'><head><meta charset='utf-8'><title>" + esc(B[0].t) + "</title><style>" + css + "</style></head><body>", liste = false;
+  const bandeau = interne ? "@page{@top-center{content:'DOCUMENT INTERNE — NE PAS DIFFUSER';color:#A01040;font:bold 9pt 'Segoe UI',sans-serif}}.bandeau{position:fixed;top:4mm;left:0;right:0;text-align:center;color:#A01040;font:bold 9pt 'Segoe UI',sans-serif;letter-spacing:.5px}" : "";
+  let h = "<!doctype html><html lang='fr'><head><meta charset='utf-8'><title>" + esc(B[0].t) + "</title><style>" + css + bandeau + "</style></head><body>" + (interne ? "<div class='bandeau'>DOCUMENT INTERNE — NE PAS DIFFUSER</div>" : ""), liste = false;
   const fermer = () => { if(liste){ h += "</ul>"; liste = false; } };
   B.forEach(b => {
     if(b.s !== "puce") fermer();
     if(b.s === "titre") h += "<h1>" + esc(b.t) + "</h1>";
     else if(b.s === "note") h += "<p class='note'>" + esc(b.t) + "</p>";
-    else if(b.s === "partie") h += "<h2>" + esc(b.t) + "</h2>";
+    else if(b.s === "partie") h += "<h2" + (b.id ? " id='" + b.id + "'" : "") + ">" + esc(b.t) + "</h2>";
     else if(b.s === "sous") h += "<h3>" + esc(b.t) + "</h3>";
-    else if(b.s === "p") h += "<p>" + (b.gras ? "<b>" + esc(b.t) + "</b>" : esc(b.t)) + "</p>";
+    else if(b.s === "p") h += "<p>" + (b.ancre ? "<a href='#" + b.ancre + "' style='color:inherit'>" : "") + (b.gras ? "<b>" + esc(b.t) + "</b>" : esc(b.t)) + (b.ancre ? "</a>" : "") + "</p>";
     else if(b.s === "zone") h += "<div class='zone'><b>" + esc(b.titre) + "</b> <span class='ref'>" + esc(b.ref) + "</span><p>" + esc(b.t) + "</p></div>";
     else if(b.s === "alerte") h += "<p class='alerte' style='border-color:" + TEINTES[b.c || "jaune"] + ";background:" + TEINTES[b.c || "jaune"] + "22'>" + esc(b.t) + "</p>";
     else if(b.s === "puce"){ if(!liste){ h += "<ul>"; liste = true; } h += "<li>" + esc(b.t) + "</li>"; }
@@ -1003,7 +1063,7 @@ function chargerDocx(){
   if(!docxPromesse) docxPromesse = new Promise((ok, ko) => { const sc = document.createElement("script"); sc.src = "https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.umd.js"; sc.onload = () => ok(window.docx); sc.onerror = () => ko(new Error("bibliothèque Word indisponible")); document.head.appendChild(sc); });
   return docxPromesse;
 }
-async function blocsWord(B){
+async function blocsWord(B, interne){
   const D = await chargerDocx();
   const run = (t, o) => new D.TextRun(Object.assign({text: t, font: "Georgia", size: 23}, o || {}));
   const bord = {style: D.BorderStyle.SINGLE, size: 4, color: "BBBBBB"};
@@ -1013,7 +1073,8 @@ async function blocsWord(B){
   B.forEach(b => {
     if(b.s === "titre") enfants.push(new D.Paragraph({children: [run(b.t, {bold: true, size: 34, color: "0F2238"})], spacing: {after: 120}}));
     else if(b.s === "note") enfants.push(new D.Paragraph({children: [run(b.t, {italics: true, color: "666666", size: 20})], spacing: {after: 200}}));
-    else if(b.s === "partie") enfants.push(new D.Paragraph({children: [run(b.t, {bold: true, size: 28, color: "0F2238"})], spacing: {before: 320, after: 120}}));
+    else if(b.s === "partie") enfants.push(new D.Paragraph({children: b.id && D.Bookmark ? [new D.Bookmark({id: b.id, children: [run(b.t, {bold: true, size: 28, color: "0F2238"})]})] : [run(b.t, {bold: true, size: 28, color: "0F2238"})], spacing: {before: 320, after: 120}}));
+    else if(b.s === "p" && b.ancre && D.InternalHyperlink) enfants.push(new D.Paragraph({alignment: D.AlignmentType.JUSTIFIED, children: [new D.InternalHyperlink({anchor: b.ancre, children: [run(b.t, {bold: !!b.gras, color: "33838B", underline: {}})]})], spacing: {after: 100}}));
     else if(b.s === "sous") enfants.push(new D.Paragraph({children: [run(b.t, {bold: true, size: 24, color: "33838B"})], spacing: {before: 200, after: 80}}));
     else if(b.s === "p") enfants.push(new D.Paragraph({alignment: D.AlignmentType.JUSTIFIED, children: [run(b.t, {bold: !!b.gras})], spacing: {after: 100}}));
     else if(b.s === "zone") enfants.push(new D.Paragraph({children: [run(b.titre, {bold: true}), run(b.ref ? "  " + b.ref : "", {size: 19, color: "666666"})], spacing: {before: 80}}), new D.Paragraph({alignment: D.AlignmentType.JUSTIFIED, children: [run(b.t)], spacing: {after: 100}}));
@@ -1024,19 +1085,22 @@ async function blocsWord(B){
       rows: (b.deuxColonnes ? [] : [new D.TableRow({tableHeader: true, children: b.entete.map(e => cellule(e, true))})]).concat(b.lignes.map(l => new D.TableRow({children: l.map(c => cellule(c))})))}),
       new D.Paragraph({children: [], spacing: {after: 100}}));
   });
-  const doc = new D.Document({creator: "COPRO — FIDAL Notaires", title: B[0].t, sections: [{properties: {page: {margin: {top: 1134, bottom: 1134, left: 1134, right: 1134}}}, children: enfants}]});
+  const entete = interne ? {default: new D.Header({children: [new D.Paragraph({alignment: D.AlignmentType.CENTER, children: [run("DOCUMENT INTERNE — NE PAS DIFFUSER", {font: "Segoe UI", size: 18, bold: true, color: "A01040"})]})]})} : undefined;
+  const doc = new D.Document({creator: "COPRO — FIDAL Notaires", title: B[0].t, sections: [{properties: {page: {margin: {top: 1134, bottom: 1134, left: 1134, right: 1134}}}, ...(entete ? {headers: entete} : {}), children: enfants}]});
   return D.Packer.toBlob(doc);
 }
 function nomSortie(version, ext){
   const base = (etat.dossier ? sansAccent(etat.dossier.nom).replace(/[^\w]+/g, "_").replace(/^_|_$/g, "") : "dossier");
-  return "COPRO_" + base + "_" + version + "_" + isoDepuisDate(new Date()).replace(/-/g, "") + "." + ext;
+  const suffixe = version === "client" ? "client_v" + ((etat.compteur.versions || 0) + 1) : version;   // 30/11/2026 — numéro de version du rapport client
+  return "COPRO_" + base + "_" + suffixe + "_" + isoDepuisDate(new Date()).replace(/-/g, "") + "." + ext;
 }
 async function produire(sortie){
   const [format, version] = sortie.split("-");
+  if(version === "client"){ const g = compteurSortieClient(); if(!g.ok){ signaler(g.motif, true); return; } }   // 30/11/2026
   const B = construire(version);
   try{
     if(format === "word"){
-      const blob = await blocsWord(B);
+      const blob = await blocsWord(B, version === "interne");
       const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = nomSortie(version, "docx"); a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 4000);
       if(driveConnecte() && etat.dossier){ try{ await driveEnvoyer(blob, nomSortie(version, "docx"), etat.dossier.coproId); signaler("Word déposé aussi dans le sous-dossier Copropriété."); }catch(e){} }
@@ -1046,9 +1110,238 @@ async function produire(sortie){
       w.document.write(blocsImpression(B, version === "interne")); w.document.close();
       setTimeout(() => w.print(), 400);
     }
+    if(version === "client"){ const C = compteurCalcul(); etat.compteur.versions = (etat.compteur.versions || 0) + 1; compteurJournal("rapport client, version " + etat.compteur.versions + (C.pct < 100 ? " (provisoire, " + C.pct + " %)" : " (définitive)")); enregistrer(); compteurRendre(); }
   }catch(e){ signaler(e.message, true); }
 }
 
+/* ============================================================
+   COMPTEUR DE JUSTIFICATIFS — 30/11/2026
+   Liste des informations validée par JFD le 30/11 (à ajuster au fil des actes versés) ;
+   modalités reprises À L'IDENTIQUE de FUSION et MARTEAU (arbitrages du 20/11, sans les rejouer) :
+   camembert (justifié, incomplet, divergence grave), deux listes, validation à la main et levée avec
+   motif, seuil du rapport client 85 % par défaut (modifiable par l'administrateur, par dossier),
+   accord du notaire en charge entre le seuil et 99 %, rapport client provisoire numéroté, rapport
+   interne marqué « document interne » à chaque page. Tout au journal du dossier.
+   Divergences : aucune n'est encore DÉTECTÉE par COPRO (hypothèque légale, partie commune vendue
+   comme lot, tantièmes faux série complète, consistance, pré-état daté, PV contradictoires) ; la
+   mécanique est prête, la détection viendra avec la lecture correspondante.
+   ============================================================ */
+const ADMIN = ["jean-francois.dumetz@fidal.notaires.fr"];
+const MOTIFS_REFUS = ["Points essentiels non tranchés", "Difficulté majeure", "Autre"];
+const norm = s => sansAccent(String(s || "")).toLowerCase().trim();
+const estAdmin = () => ADMIN.includes(norm(etat.moi));
+const estNotaire = () => !!etat.moi && norm(etat.moi) === norm(etat.charge.courriel);
+async function courrielMoi(){
+  if(etat.moi || !driveConnecte()) return;
+  try{ const j = await (await driveFetch("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)")).json(); etat.moi = (j.user && j.user.emailAddress) || ""; compteurRendre(); }catch(e){}
+}
+function compteurJournal(t){ (etat.compteur.journal ||= []).push({le: new Date().toISOString(), par: etat.moi || "?", t}); }
+function motifObligatoire(question){
+  for(;;){
+    const m = prompt(question); if(m === null) return null;
+    if(m.trim().length >= 5) return m.trim();
+    alert("Motif trop court : cinq caractères au moins.");
+  }
+}
+
+/* ---------- notaire en charge et numéro Kivia ---------- */
+const RUBRIQUES = ["sec-pieces","sec-lots","sec-interlocuteurs","sec-controles","sec-analyse","sec-voyant","sec-compteur","sec-restitution"];
+function chargeAfficher(){
+  const c = etat.charge, ok = !!(c.nom && /@/.test(c.courriel) && c.kivia);
+  $("charge-nom").value = c.nom || ""; $("charge-courriel").value = c.courriel || ""; $("charge-kivia").value = c.kivia || "";
+  $("charge").classList.toggle("manque", !ok);
+  $("charge-etat").textContent = ok ? "Notaire en charge : " + c.nom + " ; dossier Kivia " + c.kivia + "." : "Renseignez le notaire en charge, son courriel et le numéro de dossier Kivia.";
+  RUBRIQUES.forEach(s => $(s).classList.toggle("cache", !ok));
+  return ok;
+}
+$("btn-charge").addEventListener("click", () => {
+  const nom = $("charge-nom").value.trim(), courriel = $("charge-courriel").value.trim(), kivia = $("charge-kivia").value.trim().slice(0, 40);
+  if(!nom || !/@/.test(courriel) || !kivia){ signaler("Le notaire en charge, son courriel et le numéro Kivia sont obligatoires.", true); return; }
+  const avant = JSON.stringify(etat.charge);
+  etat.charge = {nom, courriel, kivia: kivia || etat.charge.kivia};
+  if(avant !== JSON.stringify(etat.charge)) compteurJournal("notaire en charge : " + nom + " (" + courriel + "), Kivia " + etat.charge.kivia);
+  enregistrer(); if(chargeAfficher()) rendre();
+});
+
+/* ---------- calcul ---------- */
+function compteurCalcul(){
+  const items = [], S = synthese(), R = etat.analyse.reglement;
+  const premierF = (liste, f) => { for(const r of liste){ const v = f(r); if(v != null && v !== "") return v; } return null; };
+  const ajoute = (cle, libelle, justifie, piece) => items.push({cle, libelle, etat: justifie ? "justifie" : "sans", piece});
+  // partie copropriété
+  ajoute("copro:syndic", "Syndic et date de sa nomination", !!S.syndic, "Procès-verbal d'assemblée générale");
+  ajoute("copro:ag", "Date de la dernière assemblée générale", !!S.derniereAG, "Procès-verbal de la dernière assemblée générale");
+  ajoute("copro:budget", "Budget annuel", S.budget != null, "Budget prévisionnel ou procès-verbal");
+  ajoute("copro:impayes", "Impayés des copropriétaires", S.impayes != null, "Pièce financière (fiche synthétique, annexes comptables, état daté)");
+  ajoute("copro:procedures", "Procédures en cours", !!(S.pv.length || S.fin.length), "Procès-verbal ou pièce financière");
+  S.travaux.forEach(t => ajoute("travaux:" + t.ag + ":" + norm(t.objet).slice(0, 40), "Travaux votés le " + frDepuisISO(t.ag) + " : " + (t.objet || "—") + " (financement)",
+    !!(t.echeances.length || (t.financement && t.financement !== "non précisé")), "Appels de fonds ou procès-verbal précisant le financement"));
+  ajoute("copro:fonds", "Fonds de travaux", premierF(S.fin, r => r.fondsTravaux) != null, "Pièce financière (fiche synthétique, état daté)");
+  // exactitude des tantièmes : contrôle non encore codé, l'information reste sans pièce (même règle que la contenance dans FUSION)
+  ajoute("copro:tantiemes-generales", "Exactitude des tantièmes — charges générales", false, "Règlement, modificatifs et état hypothécaire (contrôle des tantièmes)");
+  ajoute("copro:tantiemes-speciales", "Exactitude des tantièmes — charges spéciales", false, "Règlement, modificatifs et état hypothécaire (contrôle des tantièmes)");
+  // par lot
+  const eda = etat.pieces.some(p => p.type === "EDA" && etat.analyse.pieces[p.id]);
+  etat.lots.forEach(l => {
+    const n = String(l.numero || "?"), f = R && (R.lots || []).find(x => String(x.numero) === n) || {};
+    const q = premierF(S.fin, r => (r.quotePartLot || []).find(x => String(x.lot) === n));
+    const imp = premierF(S.fin, r => (r.impayesLot || []).find(x => String(x.lot) === n));
+    const appels = S.appels.filter(a => String(a.lot || "") === n);
+    ajoute("lot:" + n + ":consistance", "Lot " + n + " — consistance", !!f.consistance, "Règlement de copropriété et état descriptif de division");
+    ajoute("lot:" + n + ":tantiemes", "Lot " + n + " — tantièmes", !!f.tantiemes, "Règlement de copropriété et état descriptif de division");
+    ajoute("lot:" + n + ":charges", "Lot " + n + " — quote-part de charges annuelles", !!(q && q.chargesAnnuelles != null), "Appel de fonds");
+    ajoute("lot:" + n + ":acquereur", "Lot " + n + " — sommes dues par l'acquéreur", !!(appels.length || eda), "Appels de fonds ou pré-état daté");
+    ajoute("lot:" + n + ":dette", "Lot " + n + " — dette du vendeur", !!(imp || eda), "Pré-état daté ou relevé de compte du copropriétaire");
+  });
+  // divergences : aucune détection pour l'instant (voir l'en-tête) ; un objet {cle, libelle, detail, grave, client} par divergence
+  const divergences = [];
+  divergences.forEach(d => items.push(Object.assign({etat: "divergence"}, d)));
+  // gestes : validation à la main (sans pièce) et levée (divergence)
+  const G = etat.compteur.gestes || {};
+  items.forEach(x => { const g = G[x.cle]; if(g && ((g.type === "main" && x.etat === "sans") || (g.type === "levee" && x.etat === "divergence"))){ x.geste = g; x.etatInitial = x.etat; x.etat = "justifie"; } });
+  const total = items.length, justifies = items.filter(x => x.etat === "justifie").length;
+  const sans = items.filter(x => x.etat === "sans"), divs = items.filter(x => x.etat === "divergence").sort((a, b) => (b.grave ? 1 : 0) - (a.grave ? 1 : 0));
+  return {items, total, sans, divs, pct: total ? Math.floor(justifies / total * 100) : 0, incompletes: sans.length + divs.length, divergences: divs.length,
+    graves: divs.filter(x => x.grave), main: items.filter(x => x.geste).length, analyse: !!(R || Object.keys(etat.analyse.pieces || {}).length)};
+}
+function compteurParPiece(C){
+  const m = new Map(); C.sans.forEach(x => { if(!m.has(x.piece)) m.set(x.piece, []); m.get(x.piece).push(x); });
+  return [...m].map(([piece, items]) => ({piece, items})).sort((a, b) => b.items.length - a.items.length);
+}
+// pièces attendues du rapport provisoire : celles qui justifieraient les informations encore sans pièce
+// (la liste générale des pièces non communiquées reste, comme avant, dans sa propre partie du rapport)
+function compteurPiecesAttendues(C){ return compteurParPiece(C).map(g => g.piece); }
+function compteurSortieClient(){
+  const C = compteurCalcul(), s = etat.compteur.seuil || 85, a = etat.compteur.accord;
+  if(C.pct >= 100) return {ok: true};
+  if(etat.compteur.levee) return {ok: true};
+  if(C.pct < s) return {ok: false, motif: "Rapport client non éditable : vous êtes à " + C.pct + " %, il faut " + s + " %."};
+  if(a && a.etat === "accorde" && !compteurAccordTombe(C)) return {ok: true};
+  return {ok: false, motif: "Rapport client incomplet (" + C.pct + " %) : l'accord du notaire en charge est nécessaire."};
+}
+function compteurAccordTombe(C){
+  const a = etat.compteur.accord; if(!a || a.etat !== "accorde") return false;
+  const connues = new Set(a.graves || []);
+  return C.graves.some(g => !connues.has(g.cle));
+}
+
+/* ---------- rendu ---------- */
+function anneau(C){
+  const r = 30, L = 2 * Math.PI * r, parts = [["#33838B", C.total - C.incompletes], ["#FF982D", C.sans.length + C.divs.filter(x => !x.grave).length], ["#A01040", C.graves.length]];
+  let dec = 0, arcs = "";
+  parts.forEach(([c, n]) => { if(!n || !C.total) return; const lg = n / C.total * L; arcs += '<circle r="' + r + '" cx="40" cy="40" fill="none" stroke="' + c + '" stroke-width="12" stroke-dasharray="' + lg + " " + (L - lg) + '" stroke-dashoffset="' + (-dec) + '" transform="rotate(-90 40 40)"/>'; dec += lg; });
+  return '<svg width="80" height="80" viewBox="0 0 80 80" role="img" aria-label="' + C.pct + ' % des informations justifiées"><circle r="' + r + '" cx="40" cy="40" fill="none" stroke="#E3E8EE" stroke-width="12"/>' + arcs
+    + '<text x="40" y="45" text-anchor="middle" font-size="15" font-weight="600" fill="#0F2238">' + C.pct + ' %</text></svg>';
+}
+function joursOuvres(depuis, n){ const d = new Date(depuis); let k = 0; while(k < n){ d.setDate(d.getDate() + 1); if(d.getDay() % 6) k++; } return d; }
+function compteurRendre(){
+  if(!etat.dossier) return;
+  const C = compteurCalcul(), z = $("compteur"); if(!z) return;
+  if(!C.analyse){ z.innerHTML = '<p class="aide" style="color:var(--gris)">Non analysé : lancez l\'analyse des pièces pour calculer les justificatifs.</p>'; $("listes-compteur").classList.add("cache"); }
+  else{
+    z.innerHTML = '<div class="compteur">' + anneau(C) + '<div class="resume"><b>' + C.pct + ' % des informations justifiées</b> (' + C.total + ' informations)<br>'
+      + (C.incompletes ? C.incompletes + " information" + (C.incompletes > 1 ? "s" : "") + " incomplète" + (C.incompletes > 1 ? "s" : "") + ", dont " + C.divergences + " divergence" + (C.divergences > 1 ? "s" : "") + (C.graves.length ? ' (<span class="pastille-c grave"></span>' + C.graves.length + ")" : "") : "Toutes les informations sont justifiées")
+      + (C.main ? "<br>dont " + C.main + " validée" + (C.main > 1 ? "s" : "") + " à la main" : "")
+      + '<br><button class="btn second petit" id="btn-detail-compteur" type="button">' + ($("listes-compteur").classList.contains("cache") ? "Détail" : "Masquer le détail") + "</button></div></div>";
+    $("btn-detail-compteur").onclick = () => { $("listes-compteur").classList.toggle("cache"); compteurRendre(); };
+    compteurListes(C);
+  }
+  compteurRapportClient(C);
+}
+function compteurListes(C){
+  const G = etat.compteur.gestes || {}, rec = etat.compteur.reclamees || {};
+  let h = "<h4>Informations sans pièce (" + C.sans.length + ")</h4>";
+  if(!C.sans.length) h += '<p class="aide">Aucune.</p>';
+  compteurParPiece(C).forEach(g => {
+    const r = rec[norm(g.piece)];
+    h += '<div class="bloc"><div class="tete">' + esc(g.piece) + " <small>" + g.items.length + " information" + (g.items.length > 1 ? "s" : "") + (r ? " — réclamée le " + frDepuisISO(r.le) + ", à " + esc(r.a) : "") + '</small><button class="btn second petit" data-reclamer="' + esc(g.piece) + '" type="button">Réclamer</button></div><ul>'
+      + g.items.map(x => "<li>" + esc(x.libelle) + ' <button class="btn second petit" data-main="' + esc(x.cle) + '" type="button">Valider à la main</button></li>').join("") + "</ul></div>";
+  });
+  const mains = C.items.filter(x => x.geste);
+  if(mains.length) h += '<div class="bloc"><div class="tete">Validées à la main ou levées <small>' + mains.length + "</small></div><ul>" + mains.map(x => "<li>" + esc(x.libelle) + ' <span class="main">— ' + esc(x.geste.motif) + " (" + esc(x.geste.par) + ", " + frDepuisISO(x.geste.le.slice(0, 10)) + ')</span> <button class="btn second petit" data-annuler="' + esc(x.cle) + '" type="button">Annuler</button></li>').join("") + "</ul></div>";
+  h += "<h4>Sources divergentes (" + C.divs.length + ")</h4>";
+  if(!C.divs.length) h += '<p class="aide">Aucune divergence relevée par COPRO à ce jour.</p>';
+  C.divs.forEach(x => { h += '<div class="bloc"><div class="tete"><span class="pastille-c ' + (x.grave ? "grave" : "ordinaire") + '"></span>' + esc(x.libelle) + '<button class="btn second petit" data-lever="' + esc(x.cle) + '" type="button">Lever</button></div>' + (x.detail ? "<p style=\"margin:4px 0 0\">" + esc(x.detail) + "</p>" : "") + "</div>"; });
+  const z = $("listes-compteur"); z.innerHTML = h;
+  z.querySelectorAll("[data-main]").forEach(b => b.onclick = () => compteurGeste(b.dataset.main, "main"));
+  z.querySelectorAll("[data-lever]").forEach(b => b.onclick = () => compteurGeste(b.dataset.lever, "levee"));
+  z.querySelectorAll("[data-annuler]").forEach(b => b.onclick = () => { const g = etat.compteur.gestes[b.dataset.annuler]; delete etat.compteur.gestes[b.dataset.annuler]; compteurJournal("annulation : " + (g ? g.type + " — " + b.dataset.annuler : b.dataset.annuler)); enregistrer(); rendre(); });
+  z.querySelectorAll("[data-reclamer]").forEach(b => b.onclick = () => {
+    etat.compteur.reclamees[norm(b.dataset.reclamer)] = {le: isoDepuisDate(new Date()), a: etat.interlocuteurs.courriel || etat.interlocuteurs.nom || "destinataire à préciser"};
+    compteurJournal("pièce réclamée : " + b.dataset.reclamer); enregistrer();
+    $("sec-interlocuteurs").scrollIntoView({behavior: "smooth", block: "center"});
+    if(etat.interlocuteurs.courriel) $("btn-demande").click(); else signaler("Renseignez le destinataire (vendeur ou son notaire), puis préparez la demande de pièces.");
+    compteurRendre();
+  });
+}
+function compteurGeste(cle, type){
+  const C = compteurCalcul(), x = C.items.find(i => i.cle === cle); if(!x) return;
+  if(type === "levee" && x.grave && !(estNotaire() || estAdmin())){ signaler("Une divergence grave ne peut être levée que par le notaire en charge ou l'administrateur.", true); return; }
+  const motif = motifObligatoire(type === "main" ? "Valider à la main « " + x.libelle + " » : motif (une ligne)" : "Lever « " + x.libelle + " » : explication retenue (une ligne)");
+  if(!motif) return;
+  etat.compteur.gestes[cle] = {type, motif, par: etat.moi || "?", le: new Date().toISOString()};
+  compteurJournal((type === "main" ? "validée à la main : " : "divergence levée : ") + x.libelle + " — " + motif);
+  enregistrer(); rendre();
+}
+
+/* ---------- rapport client : seuil, levée, accord du notaire ---------- */
+function compteurRapportClient(C){
+  const z = $("rapport-client"); if(!z) return;
+  const s = etat.compteur.seuil || 85, g = compteurSortieClient(), a = etat.compteur.accord;
+  if(compteurAccordTombe(C)){ compteurJournal("accord du notaire tombé : nouvelle divergence grave"); etat.compteur.accord = null; enregistrer(); }
+  document.querySelectorAll('[data-sortie$="-client"]').forEach(b => { b.disabled = !g.ok; b.title = g.ok ? "" : g.motif; });
+  let h = "";
+  if(!g.ok) h += '<div class="bloque">' + esc(g.motif) + "</div>";
+  if(C.pct < s && !etat.compteur.levee) h += estAdmin() ? '<button class="btn second petit" id="btn-lever-seuil" type="button">Lever le blocage (administrateur)</button> ' : "";
+  if(etat.compteur.levee) h += "<div>Blocage levé par " + esc(etat.compteur.levee.par) + " le " + frDepuisISO(etat.compteur.levee.le.slice(0, 10)) + " : " + esc(etat.compteur.levee.motif) + "</div>";
+  h += "<div>Seuil du rapport client : " + s + " %" + (estAdmin() ? ' <button class="btn second petit" id="btn-seuil" type="button">modifier</button>' : "") + "</div>";
+  if(C.pct >= s && C.pct < 100 && !etat.compteur.levee){
+    if(!a || a.etat === "refuse") h += '<div class="accord">' + (a && a.etat === "refuse" ? "Refus du notaire le " + frDepuisISO(a.le.slice(0, 10)) + " : " + esc(a.motif) + ". " : "")
+      + 'Pour sortir le rapport client incomplet, demandez l\'accord du notaire en charge. <button class="btn petit" id="btn-demander-accord" type="button">Demander l\'accord</button></div>';
+    else if(a.etat === "demande"){
+      const relance = joursOuvres(a.relance || a.le, 3) <= new Date();
+      h += '<div class="accord">Accord demandé à ' + esc(etat.charge.nom) + " le " + frDepuisISO(a.le.slice(0, 10)) + (a.relance ? " ; relancé le " + frDepuisISO(a.relance.slice(0, 10)) : "") + ". "
+        + (estNotaire() || estAdmin() ? '<button class="btn petit" id="btn-autoriser" type="button">J\'autorise la sortie du rapport</button> <button class="btn second petit" id="btn-refuser" type="button">Je refuse</button> ' : "")
+        + (!a.relance && relance ? '<button class="btn second petit" id="btn-relancer" type="button">Relancer le notaire</button>' : a.relance ? "Accord en attente depuis " + Math.round((Date.now() - new Date(a.le)) / 864e5) + " jours." : "") + "</div>";
+    }else if(a.etat === "accorde") h += '<div class="accord" style="border-color:var(--canard);background:#EEF7F7">Sortie autorisée par ' + esc(a.par) + " le " + frDepuisISO(a.le.slice(0, 10)) + ".</div>";
+  }
+  z.innerHTML = h;
+  const on = (id, f) => { const b = $(id); if(b) b.onclick = f; };
+  on("btn-seuil", () => { const v = Number(String(prompt("Seuil du rapport client, en pourcentage :", s) || "").replace(",", ".")); if(v > 0 && v <= 100){ etat.compteur.seuil = v; compteurJournal("seuil du rapport client porté à " + v + " %"); enregistrer(); compteurRendre(); } });
+  on("btn-lever-seuil", () => { const m = motifObligatoire("Lever le blocage du rapport client sous le seuil : motif (une ligne)"); if(!m) return; etat.compteur.levee = {motif: m, par: etat.moi || "?", le: new Date().toISOString()}; compteurJournal("blocage du rapport client levé — " + m); enregistrer(); compteurRendre(); });
+  on("btn-demander-accord", () => compteurDemanderAccord(C, false));
+  on("btn-relancer", () => compteurDemanderAccord(C, true));
+  on("btn-autoriser", () => { etat.compteur.accord = {etat: "accorde", par: etat.moi || "?", le: new Date().toISOString(), demandeur: a.demandeur, graves: C.graves.map(g => g.cle)}; compteurJournal("accord du notaire : sortie du rapport client autorisée"); enregistrer(); compteurCourrielCollaborateur(true); compteurRendre(); });
+  on("btn-refuser", () => {
+    const choix = prompt("Motif du refus — tapez 1, 2 ou 3 :\n1. " + MOTIFS_REFUS[0] + "\n2. " + MOTIFS_REFUS[1] + "\n3. " + MOTIFS_REFUS[2]); if(!choix) return;
+    let motif = MOTIFS_REFUS[Number(choix) - 1]; if(!motif) return;
+    if(motif === "Autre"){ const l = prompt("Motif (une ligne) :"); if(!l) return; motif = "Autre : " + l.trim(); }
+    etat.compteur.accord = {etat: "refuse", par: etat.moi || "?", le: new Date().toISOString(), motif, demandeur: a.demandeur}; compteurJournal("refus du notaire — " + motif); enregistrer(); compteurCourrielCollaborateur(false); compteurRendre();
+  });
+}
+function lienDossier(){ return location.origin + location.pathname + (etat.dossier && etat.dossier.lien ? "\nDossier sur le Drive (à coller dans COPRO) : " + etat.dossier.lien : ""); }
+function compteurDemanderAccord(C, relance){
+  if(!/@/.test(etat.charge.courriel)){ signaler("Désignez d'abord le notaire en charge.", true); return; }
+  const raisons = [...C.divs.map(x => (x.grave ? "● " : "○ ") + x.libelle), ...compteurParPiece(C).map(g => "○ " + g.piece + " (" + g.items.length + " information" + (g.items.length > 1 ? "s" : "") + ")")];
+  const objet = (relance ? "Relance — " : "") + "Accord pour le rapport client COPRO — " + (etat.dossier ? etat.dossier.nom : "") + " (Kivia " + etat.charge.kivia + ")";
+  const corps = "Bonjour,\n\nLe rapport client de copropriété du dossier " + (etat.dossier ? etat.dossier.nom : "") + " (Kivia " + etat.charge.kivia + ") est justifié à " + C.pct + " %. Je te remercie de m'indiquer si tu autorises sa sortie en l'état.\n\nCe qui manque ou diverge :\n" + raisons.join("\n") + "\n\nOuvrir le dossier dans COPRO : " + lienDossier() + "\n";
+  location.href = "mailto:" + encodeURIComponent(etat.charge.courriel) + "?subject=" + encodeURIComponent(objet) + "&body=" + encodeURIComponent(corps);
+  if(relance){
+    etat.compteur.accord.relance = new Date().toISOString(); compteurJournal("relance du notaire pour l'accord");
+    const quand = joursOuvres(new Date(), 2), d = isoDepuisDate(quand).replace(/-/g, "");
+    const ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//FIDAL Notaires//COPRO//FR\r\nBEGIN:VEVENT\r\nUID:" + Date.now() + "@copro\r\nDTSTAMP:" + new Date().toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z\r\nDTSTART;VALUE=DATE:" + d + "\r\nSUMMARY:Voir retour notaire référent pour dossier " + etat.charge.kivia + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([ics], {type: "text/calendar"})); a.download = "rappel_accord_" + etat.charge.kivia + ".ics"; a.click();
+  }else{ etat.compteur.accord = {etat: "demande", le: new Date().toISOString(), demandeur: etat.moi || ""}; compteurJournal("accord du notaire demandé (" + C.pct + " %)"); }
+  enregistrer(); compteurRendre();
+}
+function compteurCourrielCollaborateur(accorde){
+  const a = etat.compteur.accord, dest = a && a.demandeur; if(!dest) return;
+  const objet = (accorde ? "Rapport client disponible" : "Rapport client refusé") + " — COPRO " + (etat.dossier ? etat.dossier.nom : "") + " (Kivia " + etat.charge.kivia + ")";
+  const corps = accorde ? "Bonjour,\n\nJ'autorise la sortie du rapport client de copropriété : il est disponible pour génération.\n\n" + lienDossier() + "\n" : "Bonjour,\n\nJe ne peux pas autoriser la sortie du rapport client en l'état. Motif : " + a.motif + ".\n\n" + lienDossier() + "\n";
+  location.href = "mailto:" + encodeURIComponent(dest) + "?subject=" + encodeURIComponent(objet) + "&body=" + encodeURIComponent(corps);
+}
+
+window.COPRO_ESSAI = { etat, compteurCalcul, compteurRendre, chargeAfficher, construire, compteurSortieClient, rendre };   // essais hors ligne
 /* ---------- demande de pièces ---------- */
 function texteDemande(){
   const manquantes = piecesManquantes(), R = etat.analyse.reglement;
