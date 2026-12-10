@@ -26,6 +26,8 @@
 //   L'extraction des zones du règlement (par article, à défaut par expression) se fait dans le
 //   navigateur : seuls les extraits utiles partent ici, jamais le règlement entier.
 
+import { neon } from '@neondatabase/serverless';
+
 const MODELE_DEFAUT = 'claude-sonnet-5';
 const COUT_PAGE_DEFAUT = 0.03;
 const PAGES_MAX = 3;
@@ -231,10 +233,124 @@ async function analyser(res, corps, courriel) {
   return res.status(200).json({ resultat, modele, courriel, usage: j.usage ? { entree: j.usage.input_tokens, sortie: j.usage.output_tokens } : null });
 }
 
+// ---- synthèse d'équipe du jeudi (10/12/2026) ----
+// L'état de chaque dossier COPRO vit dans le Drive du client ; pour que la tâche du jeudi
+// puisse lire les dossiers, la page dépose à chaque enregistrement un court résumé
+// (POST action « resume ») dans la table copro_synthese de la base (DATABASE_URL).
+// Lecture : GET /api/analyse?synthese=1&associe=<initiales ou nom>&cle=<COPRO_CLE_SYNTHESE>,
+// même forme de réponse que MARTEAU, VITIS et FUSION.
+// Variables : DATABASE_URL (base Neon), COPRO_CLE_SYNTHESE (24 caractères au moins),
+// COPRO_DOMAINES facultatif (domaines de courriel admis à déposer un résumé, défaut fidal.notaires.fr,fidal.com),
+// COPRO_URL facultatif (adresse publique de COPRO pour les liens).
+const sansAccent = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/[^A-Z0-9@. ]+/g, ' ').replace(/\s+/g, ' ').trim();
+const plur = (n, un, plusieurs) => n + ' ' + (n > 1 ? plusieurs : un);
+const texte = (v, max) => String(v == null ? '' : v).slice(0, max || 200);
+function db() {
+  if (!process.env.DATABASE_URL) { const e = new Error('DATABASE_URL absente sur le projet copro'); e.code503 = true; throw e; }
+  return neon(process.env.DATABASE_URL);
+}
+async function table(sql) {
+  await sql`CREATE TABLE IF NOT EXISTS copro_synthese (
+    dossier TEXT PRIMARY KEY, maj TIMESTAMPTZ NOT NULL DEFAULT now(), par TEXT, resume JSONB NOT NULL)`;
+}
+function domainesAdmis() {
+  return String(process.env.COPRO_DOMAINES || 'fidal.notaires.fr,fidal.com').split(/[,;\s]+/).map((d) => d.trim().toLowerCase().replace(/^@/, '')).filter(Boolean);
+}
+function personne(p) {
+  const o = p && typeof p === 'object' ? p : {};
+  const courriel = /@/.test(String(o.courriel || '')) ? texte(o.courriel, 120).trim().toLowerCase() : '';
+  return { nom: texte(o.nom, 80).trim(), courriel };
+}
+// résumé nettoyé : seuls les champs attendus, bornés ; aucun montant n'est accepté
+function resumePropre(r) {
+  const o = r && typeof r === 'object' ? r : {};
+  const ent = (v) => (Number.isFinite(Number(v)) ? Math.max(0, Math.floor(Number(v))) : 0);
+  return {
+    le: texte(o.le, 30), nom: texte(o.nom, 160), kivia: texte(o.kivia, 40).trim(),
+    notaire: personne(o.notaire),
+    collaborateurs: (Array.isArray(o.collaborateurs) ? o.collaborateurs : []).slice(0, 2).map(personne).filter((c) => c.nom || c.courriel),
+    analyse: Boolean(o.analyse), pc: o.pc == null ? null : Math.min(100, ent(o.pc)), grave: ent(o.grave), divergences: ent(o.divergences),
+    pieces: ent(o.pieces), lots: ent(o.lots), accord: ['demande', 'accorde', 'refuse'].includes(o.accord) ? o.accord : null,
+    voyant: ['vert', 'orange', 'rouge'].includes(o.voyant) ? o.voyant : null,
+    points: (Array.isArray(o.points) ? o.points : []).slice(0, 12).map((x) => texte(x, 200)).filter(Boolean),
+  };
+}
+async function deposerResume(res, corps, courriel, autorise) {
+  const domaine = courriel ? courriel.split('@')[1] : '';
+  if (!courriel) return res.status(401).json({ erreur: 'jeton Google absent ou expiré' });
+  if (!autorise && !domainesAdmis().includes(domaine)) return res.status(403).json({ erreur: 'compte non admis à déposer un résumé', courriel });
+  const dossier = texte(corps.dossier, 80).trim();
+  if (!/^[\w-]{10,}$/.test(dossier)) return res.status(400).json({ erreur: 'identifiant de dossier Drive requis' });
+  const r = resumePropre(corps.resume);
+  if (!r.kivia) return res.status(400).json({ erreur: 'numéro Kivia requis' });
+  const sql = db(); await table(sql);
+  await sql`INSERT INTO copro_synthese (dossier, maj, par, resume) VALUES (${dossier}, now(), ${courriel}, ${JSON.stringify(r)}::jsonb)
+    ON CONFLICT (dossier) DO UPDATE SET maj = now(), par = EXCLUDED.par, resume = EXCLUDED.resume`;
+  return res.status(200).json({ ok: true });
+}
+function initialesDe(p) {
+  const res = new Set();
+  const loc = String(p.courriel || '').split('@')[0];
+  if (loc) res.add(sansAccent(loc.split(/[.\-_ ]+/).filter(Boolean).map((m) => m[0]).join('')).replace(/ /g, ''));
+  const mots = sansAccent(p.nom).split(/[ .\-]+/).filter(Boolean);
+  if (mots.length > 1) {
+    res.add(mots.map((m) => m[0]).join(''));
+    // « DUMETZ Jean-François » → nom de famille en tête : on essaie aussi la rotation
+    for (let i = 1; i < mots.length; i++) res.add(mots.slice(i).concat(mots.slice(0, i)).map((m) => m[0]).join(''));
+  }
+  const nomBrut = String(p.nom || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase();
+  const parTirets = nomBrut.split(/[ .]+/).filter(Boolean).map((m) => m.split('-').map((x) => x[0]).join(''));
+  if (parTirets.length > 1) { res.add(parTirets.join('')); res.add(parTirets.slice(1).concat(parTirets[0]).join('')); }
+  return res;
+}
+async function synthese(req, res, q) {
+  const attendu = String(process.env.COPRO_CLE_SYNTHESE || '');
+  if (attendu.length < 24) return res.status(503).json({ erreur: 'synthèse fermée : COPRO_CLE_SYNTHESE absente sur le projet (24 caractères au moins)' });
+  if (String(q.cle || '') !== attendu) return res.status(403).json({ erreur: 'clé de synthèse refusée' });
+  const associe = String(q.associe || '').trim();
+  if (!associe) return res.status(400).json({ erreur: 'associe requis (initiales ou nom)' });
+  const a = sansAccent(associe), aCompact = a.replace(/ /g, '');
+  const estAssocie = (p) => p && (p.nom || p.courriel) && (sansAccent(p.nom) === a || sansAccent(p.nom).split(' ').includes(a) || sansAccent(p.courriel) === a || initialesDe(p).has(aCompact));
+  const sql = db(); await table(sql);
+  const lignes = await sql`SELECT dossier, maj, resume FROM copro_synthese ORDER BY resume->>'nom'`;
+  const hote = req.headers['x-forwarded-host'] || req.headers.host || '';
+  const base = String(process.env.COPRO_URL || (hote ? 'https://' + hote : '')).replace(/\/+$/, '');
+  const parCollab = new Map(); let pAssocie = null, n = 0;
+  for (const d of lignes) {
+    const s = d.resume && typeof d.resume === 'object' ? d.resume : {};
+    if (!estAssocie(s.notaire)) continue;
+    n++; pAssocie = pAssocie || s.notaire;
+    const m = [];
+    if (s.analyse && s.pc != null) m.push('justificatifs à ' + s.pc + ' %'); else m.push('analyse non commencée');
+    if (s.grave) m.push(plur(s.grave, 'divergence grave', 'divergences graves'));
+    if (s.pieces) m.push(plur(s.pieces, 'pièce à obtenir', 'pièces à obtenir'));
+    if (s.accord === 'demande') m.push('accord du notaire en attente');
+    const ligne = m.join(', ') + (s.kivia ? ' — Kivia ' + s.kivia : '');
+    const points = [...(Array.isArray(s.points) ? s.points : []), ...(s.pieces ? [plur(s.pieces, 'pièce à obtenir', 'pièces à obtenir')] : [])];
+    const collabs = Array.isArray(s.collaborateurs) ? s.collaborateurs.filter((c) => c && (c.nom || c.courriel)) : [];
+    (collabs.length ? collabs : [null]).forEach((c, rang) => {
+      const cle = c ? (c.courriel || sansAccent(c.nom)) : '—';
+      if (!parCollab.has(cle)) parCollab.set(cle, { nom: c ? (c.nom || c.courriel) : 'Sans collaborateur désigné', courriel: c && c.courriel ? c.courriel : null, dossiers: [] });
+      parCollab.get(cle).dossiers.push(Object.assign({ reference: s.kivia || '', denomination: s.nom || '', ligne: ligne + (rang ? ' — en deuxième collaborateur' : ''),
+        points, lien: base + '/?dossier=' + encodeURIComponent(d.dossier) }, rang ? { role: 'deuxième collaborateur' } : {}));
+    });
+  }
+  const collaborateurs = [...parCollab.values()].sort((x, y) => (x.nom === 'Sans collaborateur désigné') - (y.nom === 'Sans collaborateur désigné') || x.nom.localeCompare(y.nom, 'fr'));
+  return res.status(200).json({
+    outil: 'COPRO', genere_le: new Date().toISOString(),
+    associe: { cle: associe, nom: pAssocie ? pAssocie.nom || associe : associe, courriel: pAssocie && pAssocie.courriel ? pAssocie.courriel : null },
+    destinataires: [...new Set(collaborateurs.map((c) => c.courriel).filter(Boolean))],
+    sans_courriel: collaborateurs.filter((c) => !c.courriel).map((c) => c.nom),
+    dossiers: n, collaborateurs,
+  });
+}
+
 export default async function handler(req, res) {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
   try {
+    // synthèse du jeudi : lue par la tâche planifiée avec sa clé
+    if (req.method === 'GET' && String((req.query || {}).synthese || '') === '1') return await synthese(req, res, req.query);
     if (req.method !== 'POST') return res.status(405).json({ erreur: 'POST attendu' });
     const corps = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
     const liste = autorises();
@@ -257,8 +373,9 @@ export default async function handler(req, res) {
       if (!autorise) return res.status(403).json({ erreur: 'Analyse réservée aux comptes autorisés', courriel: courriel || null });
       return await analyser(res, corps, courriel);
     }
-    return res.status(400).json({ erreur: 'action inconnue', actions: ['estimer', 'qualifier', 'analyser'] });
+    if (corps.action === 'resume') return await deposerResume(res, corps, courriel, autorise);
+    return res.status(400).json({ erreur: 'action inconnue', actions: ['estimer', 'qualifier', 'analyser', 'resume'] });
   } catch (e) {
-    return res.status(500).json({ erreur: e.message || String(e) });
+    return res.status(e && e.code503 ? 503 : 500).json({ erreur: e.message || String(e) });
   }
 }
