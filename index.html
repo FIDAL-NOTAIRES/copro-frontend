@@ -301,6 +301,8 @@ function preparerOAuth(){
         etat.drive.token = r.access_token;
         etat.drive.expire = Date.now() + (Number(r.expires_in || 3600) - 60) * 1000;
         majBoutonDrive("Drive connecté", "ok");
+        // ouverture directe (lien de la synthèse du jeudi) : le dossier s'ouvre dès la connexion
+        if(!etat.dossier && $("champ-dossier").value.trim()) ouvrirDossier();
       }else majBoutonDrive("Drive : accès refusé", "alerte");
     },
     error_callback: e => {
@@ -472,8 +474,45 @@ function enregistrer(){
     try{
       if(etat.dossier.etatId) await driveRemplacer(etat.dossier.etatId, blob);
       else etat.dossier.etatId = (await driveEnvoyer(blob, NOM_ETAT, etat.dossier.coproId)).id;
-    }catch(e){ signaler("Enregistrement impossible : " + e.message, true); }
+    }catch(e){ signaler("Enregistrement impossible : " + e.message, true); return; }
+    deposerResume();
   }, 800);
+}
+
+/* ---------- résumé pour la synthèse d'équipe du jeudi (10/12/2026) ----------
+   À chaque enregistrement, un court résumé part dans la base de COPRO (serveur) :
+   notaire en charge, collaborateurs, Kivia, taux du compteur, nombre de pièces à
+   obtenir, divergences graves, accord en attente, voyant. Aucun montant, aucune
+   donnée de copropriétaire. Échec silencieux : le dossier reste enregistré au Drive. */
+function resumeEquipe(){
+  let C = null, V = null;
+  try{ C = compteurCalcul(); }catch(e){}
+  try{ V = voyant(synthese(), controles().length); }catch(e){}
+  const pieces = C ? compteurParPiece(C).length : 0, a = etat.compteur.accord;
+  const points = [];
+  if(V && V.general && V.general !== "vert"){
+    const crit = V.criteres.filter(x => x.niveau === "rouge" || x.niveau === "orange").map(x => x.nom + (x.niveau === "rouge" ? " (rouge)" : ""));
+    points.push("copropriété " + LIB_NIVEAU[V.general] + (crit.length ? " : " + crit.join(", ") : ""));
+  }
+  if(C) C.graves.forEach(g => points.push("divergence grave : " + g.libelle));
+  if(a && a.etat === "demande") points.push("accord du notaire demandé le " + frDepuisISO(String(a.le || "").slice(0, 10)));
+  if(a && a.etat === "refuse") points.push("rapport client refusé par le notaire");
+  return {
+    le: new Date().toISOString(),
+    nom: etat.dossier ? etat.dossier.nom : "",
+    kivia: etat.charge.kivia || "",
+    notaire: {nom: etat.charge.nom || "", courriel: etat.charge.courriel || ""},
+    collaborateurs: (Array.isArray(etat.charge.collaborateurs) ? etat.charge.collaborateurs : []).map(x => ({nom: x.nom || "", courriel: x.courriel || ""})),
+    analyse: C ? C.analyse : false, pc: C ? C.pct : null, grave: C ? C.graves.length : 0, divergences: C ? C.divergences : 0,
+    pieces, lots: etat.lots.length, accord: a ? a.etat : null, voyant: V ? V.general : null, points
+  };
+}
+async function deposerResume(){
+  if(!etat.dossier || !etat.charge.kivia || !driveConnecte()) return;
+  try{
+    await fetch("/api/analyse", {method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({action:"resume", jeton: etat.drive.token, dossier: etat.dossier.id, resume: resumeEquipe()})});
+  }catch(e){}
 }
 
 /* ---------- ouverture du dossier client ---------- */
@@ -519,6 +558,7 @@ async function ouvrirDossier(){
     $("dossier-ouvert").innerHTML = 'Dossier ouvert : <a class="lien-dossier" href="' + esc(info.webViewLink) + '" target="_blank" rel="noopener">' + esc(info.name) + '</a>';
     $("charge").classList.remove("cache");
     chargeAfficher();   // 30/11/2026 — les autres rubriques ne s'ouvrent qu'avec le notaire en charge et le numéro Kivia
+    deposerResume();    // 10/12/2026 — synthèse du jeudi tenue à jour dès l'ouverture
     courrielMoi();
     rendre();
     if(nouvelles.length) enregistrer();
