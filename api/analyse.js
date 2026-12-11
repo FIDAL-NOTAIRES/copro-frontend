@@ -135,7 +135,9 @@ async function qualifier(res, corps, courriel) {
 }
 
 
-const COMMUN = `Tu travailles pour un office notarial français, sur des pièces de copropriété (loi du 10 juillet 1965, décret du 17 mars 1967). Tu rends UNIQUEMENT un objet JSON, sans texte autour, sans balises de code. Règles : n'invente rien ; null plutôt qu'une valeur douteuse ; dates au format JJ/MM/AAAA ; montants en euros, en chiffres, point décimal, sans espace ni symbole. Rédaction en français soutenu, sobre, au présent, sans formule de politesse.`;
+const COMMUN = `Tu travailles pour un office notarial français, sur des pièces de copropriété (loi du 10 juillet 1965, décret du 17 mars 1967). Tu rends UNIQUEMENT un objet JSON, sans texte autour, sans balises de code. Règles : n'invente rien ; null plutôt qu'une valeur douteuse ; dates au format JJ/MM/AAAA ; montants en euros, en chiffres, point décimal, sans espace ni symbole. Rédaction en français soutenu, sobre, au présent, sans formule de politesse.
+
+SOURCES (règle de l'office, 11/12/2026) : pour chaque information relevée, indique d'où elle vient, dans un champ "source" placé à côté d'elle : {"piece": "nom de la pièce si le texte en réunit plusieurs (titre entre ===== ), sinon null", "page": numéro de la page (repère [[page N]] qui précède le passage dans le texte, ou numéro de l'image), "extrait": "citation EXACTE du passage, recopiée mot pour mot, 30 mots au plus, sans reformulation"}. Si tu ne peux pas citer mot pour mot, "extrait": null. Jamais d'extrait inventé ou reformulé.`;
 
 const CONSIGNES = {
   reglement: COMMUN + `
@@ -148,7 +150,8 @@ Structure attendue :
     {"id": "z1", "synthese": "texte rédigé de deux à cinq phrases résumant ce que prévoit le règlement sur cette zone", "references": "article 5, article 7", "vigilance": "aucune" | "attention" | "alerte", "motif": "pourquoi, si attention ou alerte ; sinon null"}
   ],
   "lots": [
-    {"numero": "12", "consistance": "texte tel que décrit à l'état descriptif", "annexes": "cave n° 3, emplacement de stationnement n° 8…" , "tantiemes": "125/10000", "tantiemesParticuliers": "ascenseur : 40/1000…"}
+    {"numero": "12", "consistance": "texte tel que décrit à l'état descriptif", "annexes": "cave n° 3, emplacement de stationnement n° 8…" , "tantiemes": "125/10000", "tantiemesParticuliers": "ascenseur : 40/1000…",
+     "sources": {"consistance": {"piece": null, "page": 4, "extrait": "..."}, "tantiemes": {"piece": null, "page": 4, "extrait": "..."}}}
   ],
   "organisations": {"syndicatSecondaire": true | false | null, "unionOuAsl": "texte ou null"}
 }
@@ -163,13 +166,14 @@ Structure attendue :
 {
   "dateAssemblee": "JJ/MM/AAAA",
   "nature": "ordinaire" | "extraordinaire" | null,
+  "sources": {"dateAssemblee": {"page": 1, "extrait": "..."}, "syndic": {"page": 2, "extrait": "..."}, "budget": {...}, "impayes": {...}},
   "syndic": "nom du syndic en exercice à l'issue de l'assemblée, ou null",
   "resolutions": [
     {"numero": "3", "objet": "résumé en une phrase", "decision": "adoptée" | "rejetée" | "ajournée" | "sans vote",
      "majorite": "article 24" | "article 25" | "article 25-1" | "article 26" | "unanimité" | null,
      "travaux": null | {"objet": "...", "montant": 123456.00, "financement": "appels de fonds" | "fonds de travaux" | "emprunt collectif" | "non précisé",
                          "echeances": [{"date": "JJ/MM/AAAA", "montant": 0.00, "pourcentage": 25}]},
-     "lots": ["12"]}
+     "lots": ["12"], "source": {"page": 3, "extrait": "..."}}
   ],
   "procedures": [{"objet": "...", "etat": "en cours" | "envisagée" | "terminée"}],
   "empruntCollectif": null | {"montant": 0.00, "objet": "..."},
@@ -189,17 +193,19 @@ Structure attendue :
 {
   "datePiece": "JJ/MM/AAAA",
   "syndic": "nom ou null",
+  "sources": {"syndic": {"page": 1, "extrait": "..."}, "budgetAnnuel": {...}, "impayesCoproprietaires": {...}, "fondsTravaux": {...}},
   "budgetAnnuel": null | {"montant": 0.00, "exercice": "2026"},
   "impayesCoproprietaires": null | {"montant": 0.00, "date": "JJ/MM/AAAA"},
   "detteSyndicat": {"empruntCollectif": null | 0.00, "decouvert": null | 0.00, "fournisseursEchus": null | 0.00},
   "fondsTravaux": null | 0.00,
   "procedures": [{"objet": "...", "etat": "en cours" | "envisagée" | "terminée"}],
   "appels": [{"lot": "12" | null, "objet": "provision sur charges, travaux de ravalement…", "montant": 0.00, "exigibilite": "JJ/MM/AAAA", "travaux": true | false}],
-  "quotePartLot": [{"lot": "12", "chargesAnnuelles": 0.00}],
-  "impayesLot": [{"lot": "12", "montant": 0.00}]
+  "quotePartLot": [{"lot": "12", "chargesAnnuelles": 0.00, "tantiemes": "125/10000 ou null (tantièmes du lot tels que la pièce les indique)", "source": {"page": 1, "extrait": "..."}}],
+  "impayesLot": [{"lot": "12", "montant": 0.00, "source": {"page": 1, "extrait": "..."}}],
+  "designationLots": [{"lot": "12", "designation": "description du lot telle que la pièce la donne (consistance, annexes), ou null", "source": {"page": 1, "extrait": "..."}}]
 }
 
-"impayesCoproprietaires" : le total des impayés de l'ensemble des copropriétaires envers le syndicat (fiche synthétique, annexes comptables, état daté), pas ceux d'un seul lot. "detteSyndicat" : ce que le syndicat doit lui-même (emprunt collectif restant dû, découvert bancaire, dettes fournisseurs échues). "appels" : chaque appel ou échéance avec sa date d'exigibilité.`
+"impayesCoproprietaires" : le total des impayés de l'ensemble des copropriétaires envers le syndicat (fiche synthétique, annexes comptables, état daté), pas ceux d'un seul lot. "detteSyndicat" : ce que le syndicat doit lui-même (emprunt collectif restant dû, découvert bancaire, dettes fournisseurs échues). "appels" : chaque appel ou échéance avec sa date d'exigibilité, avec sa "source". "designationLots" : seulement si la pièce décrit le lot (état daté, appel de fonds détaillé).`
 };
 
 async function analyser(res, corps, courriel) {
@@ -222,7 +228,7 @@ async function analyser(res, corps, courriel) {
   const r = await fetch(API, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-api-key': cle, 'anthropic-version': '2023-06-01' },
-    body: JSON.stringify({ model: modele, max_tokens: 6000, system: consigne, messages: [{ role: 'user', content: contenu }] })
+    body: JSON.stringify({ model: modele, max_tokens: 8000, system: consigne, messages: [{ role: 'user', content: contenu }] })
   });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) return res.status(502).json({ erreur: 'Anthropic — ' + ((j && j.error && j.error.message) || `HTTP ${r.status}`) });
