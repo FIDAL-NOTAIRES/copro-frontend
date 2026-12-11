@@ -157,6 +157,7 @@
   @keyframes introTrait{from{width:0}to{width:min(22rem,60vw)}}
   @keyframes introSous{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
   @keyframes introPart{to{opacity:0;transform:translateY(-38vh) scale(.55)}}
+.cotes{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin:6px 0}.cotes>div{border:1px solid #d8dde3;border-radius:6px;padding:6px 8px;background:#fff}.cotes small,.justif small.source{color:#5C6B7A;display:block;margin-top:3px}.justif summary{cursor:pointer}
 </style>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
   <script src="https://connexion-omega.vercel.app/bandeau.js" defer></script>
@@ -432,7 +433,7 @@ async function textePdf(blob, maxPages){
     const doc = await pdfjs.getDocument({data: await blob.arrayBuffer()}).promise;
     const n = Math.min(doc.numPages, maxPages);
     let texte = "";
-    for(let i = 1; i <= n; i++){ const c = await (await doc.getPage(i)).getTextContent(); texte += c.items.map(x => x.str).join(" ") + "\n"; }
+    for(let i = 1; i <= n; i++){ const c = await (await doc.getPage(i)).getTextContent(); texte += "[[page " + i + "]]\n" + c.items.map(x => x.str).join(" ") + "\n"; }   /* 11/12/2026 : repère de page, pour citer la source (page + extrait) */
     return {texte, pages: doc.numPages};
   }catch(e){ return {texte:"", pages:0}; }
 }
@@ -779,14 +780,20 @@ function decouperArticles(texte){
   while((m = re.exec(t))) pos.push({i: m.index, num: m[1]});
   return pos.map((p, k) => ({num: p.num, debut: p.i, fin: k + 1 < pos.length ? pos[k+1].i : texte.length}));
 }
+// 11/12/2026 : un extrait découpé au milieu du texte reçoit en tête la pièce et la page d'où il part (citation des sources)
+function enTete(texte, i){
+  const av = texte.slice(0, i), p = av.lastIndexOf("[[page "), h = av.lastIndexOf("\n===== ");
+  const page = p >= 0 ? (av.slice(p).match(/^\[\[page \d+\]\]/) || [""])[0] : "", tete = h >= 0 ? av.slice(h + 1, av.indexOf("\n", h + 1) > 0 ? av.indexOf("\n", h + 1) : undefined) : "";
+  return (tete ? tete + "\n" : "") + (page ? page + " " : "");
+}
 function reperer(texte){
   const t = sansAccent(texte).toLowerCase();
   const articles = decouperArticles(texte);
   return ZONES.map(z => {
     const retenus = articles.filter(a => z.titre.test(t.slice(a.debut, Math.min(a.fin, a.debut + 220)))).slice(0, 3);
-    if(retenus.length) return {id: z.id, mode: "article", extrait: retenus.map(a => texte.slice(a.debut, Math.min(a.fin, a.debut + 3000)).trim()).join("\n[…]\n")};
+    if(retenus.length) return {id: z.id, mode: "article", extrait: retenus.map(a => enTete(texte, a.debut) + texte.slice(a.debut, Math.min(a.fin, a.debut + 3000)).trim()).join("\n[…]\n")};
     const i = t.search(z.expr);
-    if(i >= 0) return {id: z.id, mode: "expression", extrait: texte.slice(Math.max(0, i - 800), i + 1400).trim()};
+    if(i >= 0) return {id: z.id, mode: "expression", extrait: enTete(texte, Math.max(0, i - 800)) + texte.slice(Math.max(0, i - 800), i + 1400).trim()};
     return {id: z.id, mode: "introuvable", extrait: null};
   });
 }
@@ -795,7 +802,7 @@ function extraitsLots(texte){
   return etat.lots.filter(l => l.numero).map(l => {
     const re = new RegExp("\\blots?\\s*(?:n\\s*[°o.]*|numero)?\\s*" + l.numero.replace(/[^\w]/g, "") + "\\b", "g");
     const bouts = []; let m;
-    while((m = re.exec(t)) && bouts.length < 2) bouts.push(texte.slice(Math.max(0, m.index - 150), m.index + 900));
+    while((m = re.exec(t)) && bouts.length < 2) bouts.push(enTete(texte, Math.max(0, m.index - 150)) + texte.slice(Math.max(0, m.index - 150), m.index + 900));
     return bouts.length ? "LOT " + l.numero + " :\n" + bouts.join("\n[…]\n") : null;
   }).filter(Boolean);
 }
@@ -903,7 +910,7 @@ function synthese(){
   const travaux = [], appels = [];
   pv.forEach(r => (r.resolutions || []).forEach(x => {
     if(x.decision === "adoptée" && x.travaux){
-      travaux.push({ag: r.dateTri, resolution: x.numero, objet: x.travaux.objet || x.objet, montant: nombre(x.travaux.montant), financement: x.travaux.financement, lots: x.lots || [], echeances: (x.travaux.echeances || []).map(e => ({date: isoDepuisFr(e.date), montant: nombre(e.montant), pourcentage: e.pourcentage}))});
+      travaux.push({piece: r.id, source: x.source || null, ag: r.dateTri, resolution: x.numero, objet: x.travaux.objet || x.objet, montant: nombre(x.travaux.montant), financement: x.travaux.financement, lots: x.lots || [], echeances: (x.travaux.echeances || []).map(e => ({date: isoDepuisFr(e.date), montant: nombre(e.montant), pourcentage: e.pourcentage}))});
     }
   }));
   fin.forEach(r => (r.appels || []).forEach(a => appels.push({lot: a.lot, objet: a.objet, montant: nombre(a.montant), exigibilite: isoDepuisFr(a.exigibilite), travaux: a.travaux, piece: r.id})));
@@ -1272,20 +1279,87 @@ $("btn-charge").addEventListener("click", () => {
   enregistrer(); if(chargeAfficher()) rendre();
 });
 
+/* ---------- sources et divergences (11/12/2026, lot A) ---------- */
+// Règle générale de JFD (11/12/2026, 16 h 23) : chaque source est visée par le NOM DE LA PIÈCE, son CODE DE NOMMAGE, la PAGE et
+// l'EXTRAIT EXACT entre guillemets. L'analyse rend page et extrait ; la pièce et son code viennent du dépôt.
+function srcDe(r, s){
+  if(!r) return null; const p = etat.pieces.find(x => x.id === r.id) || {};
+  return {nom: p.nom || "pièce", code: p.type || r.type || "", page: s && s.page != null ? s.page : null, extrait: s && s.extrait ? String(s.extrait) : null, lien: p.lien || null};
+}
+function srcReglement(s){
+  const rcp = etat.pieces.filter(p => p.type === "RCP" || p.type === "RCPM");
+  const p = (s && s.piece && rcp.find(x => norm(s.piece).includes(norm(x.nom)) || norm(x.nom).includes(norm(s.piece)))) || (rcp.length === 1 ? rcp[0] : rcp.find(x => x.type === "RCP"));
+  if(!p) return null;
+  return {nom: p.nom, code: p.type, page: s && s.page != null ? s.page : null, extrait: s && s.extrait ? String(s.extrait) : null, lien: p.lien || null};
+}
+function citer(src){
+  if(!src) return "";
+  if(src.liste) return "pièces lues : " + src.liste.filter(Boolean).map(x => "« " + x.nom + " » [" + x.code + "]").join(" ; ");
+  return "« " + src.nom + " » [" + src.code + "]" + (src.page != null ? ", page " + src.page : "") + (src.extrait ? " : « " + src.extrait + " »" : " — page ou extrait non rendus par l'analyse (relancer l'analyse de la pièce)");
+}
+const ANNEXES_RE = /\b(cave|cellier|parking|stationnement|box|garage|grenier|debarras|jardin|terrasse|balcon|loggia|chambre de service)\b/g;
+function annexesDe(t){ return [...new Set((sansAccent(String(t || "")).toLowerCase().match(ANNEXES_RE) || []).map(x => x === "stationnement" || x === "box" || x === "garage" ? "parking" : x))].sort(); }
+function motsDe(t){ return new Set(sansAccent(String(t || "")).toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2)); }
+function fraction(t){ const m = String(t || "").replace(/\s/g, "").match(/(\d+(?:[.,]\d+)?)\/(\d+)/); return m ? {n: Number(m[1].replace(",", ".")), d: Number(m[2])} : null; }
+function compteurDivergences(S, R){
+  const out = [];
+  etat.lots.forEach(l => {
+    const n = String(l.numero || "?"), f = R && (R.lots || []).find(x => String(x.numero) === n) || {}, fs = f.sources || {};
+    // 1. consistance : règlement contre toute autre pièce qui décrit le lot
+    if(f.consistance) S.fin.forEach(r => (r.designationLots || []).filter(x => String(x.lot) === n && x.designation).forEach(x => {
+      const a1 = annexesDe(f.consistance + " " + (f.annexes || "")), a2 = annexesDe(x.designation), m1 = motsDe(f.consistance), m2 = motsDe(x.designation);
+      const communs = [...m1].filter(w => m2.has(w)).length, jac = communs / Math.max(1, new Set([...m1, ...m2]).size);
+      const annexe = a1.join() !== a2.join();
+      if(annexe || jac < 0.35) out.push({cle: "div:consistance:" + n + ":" + r.id, libelle: "Lot " + n + " — consistance : le règlement et « " + ((etat.pieces.find(p => p.id === r.id) || {}).nom || "une pièce") + " » diffèrent",
+        detail: annexe ? "Une annexe diffère (règlement : " + (a1.join(", ") || "aucune") + " ; pièce : " + (a2.join(", ") || "aucune") + ")." : "Écart de rédaction.", grave: false,
+        cotes: [{titre: "Règlement", texte: f.consistance + (f.annexes ? " — " + f.annexes : ""), src: srcReglement(fs.consistance)}, {titre: "Autre pièce", texte: x.designation, src: srcDe(r, x.source)}]});
+    }));
+    // 2. tantièmes du lot : règlement contre pièces financières
+    const fr = fraction(f.tantiemes);
+    if(fr) S.fin.forEach(r => (r.quotePartLot || []).filter(x => String(x.lot) === n && x.tantiemes).forEach(x => { const g = fraction(x.tantiemes);
+      if(g && (g.d === fr.d ? g.n !== fr.n : Math.abs(g.n / g.d - fr.n / fr.d) > 1e-9)) out.push({cle: "div:tantiemes:" + n + ":" + r.id, libelle: "Lot " + n + " — tantièmes : " + f.tantiemes + " au règlement, " + x.tantiemes + " à « " + ((etat.pieces.find(p => p.id === r.id) || {}).nom || "une pièce") + " »",
+        detail: "Le syndic n'appelle pas les charges sur les tantièmes du règlement : modificatif non déposé, division ou réunion de lots, ou erreur du syndic.", grave: false,
+        cotes: [{titre: "Règlement", texte: f.tantiemes, src: srcReglement(fs.tantiemes)}, {titre: "Pièce financière", texte: x.tantiemes, src: srcDe(r, x.source)}]}); }));
+    // 3. dette du vendeur : pré-état daté du syndic contre les autres pièces (seuil 2 % et 50 €, arbitrage du 28/09)
+    const edas = S.fin.filter(r => r.type === "EDA"), autres = S.fin.filter(r => r.type !== "EDA");
+    const e = avecR2(edas, r => (r.impayesLot || []).find(x => String(x.lot) === n && nombre(x.montant) != null)), o = avecR2(autres, r => (r.impayesLot || []).find(x => String(x.lot) === n && nombre(x.montant) != null));
+    if(e && o){ const a = nombre(e.v.montant), b = nombre(o.v.montant), ec = Math.abs(a - b);
+      if(ec > 50 && ec > 0.02 * Math.max(Math.abs(a), Math.abs(b))) out.push({cle: "div:eda:" + n, libelle: "Lot " + n + " — dette du vendeur : " + euro(a) + " au pré-état daté du syndic, " + euro(b) + " d'après les autres pièces",
+        detail: "Écart de " + euro(ec) + " (au-delà de 2 % et de 50 €).", grave: false,
+        cotes: [{titre: "Pré-état daté du syndic", texte: euro(a), src: srcDe(e.r, e.v.source)}, {titre: "Autre pièce", texte: euro(b), src: srcDe(o.r, o.v.source)}]}); }
+  });
+  // 4. procès-verbaux contradictoires sur une même résolution (même assemblée, décisions différentes) : COPRO ne tranche pas
+  const parAG = new Map(); S.pv.forEach(r => { if(!r.dateTri) return; if(!parAG.has(r.dateTri)) parAG.set(r.dateTri, []); parAG.get(r.dateTri).push(r); });
+  parAG.forEach((l, d) => { if(l.length < 2) return;
+    for(let i = 0; i < l.length; i++) for(let j = i + 1; j < l.length; j++) (l[i].resolutions || []).forEach(x => { const y = (l[j].resolutions || []).find(z => String(z.numero) === String(x.numero));
+      if(y && x.decision && y.decision && x.decision !== y.decision) out.push({cle: "div:pv:" + d + ":" + x.numero, libelle: "Assemblée du " + frDepuisISO(d) + ", résolution " + x.numero + " : « " + x.decision + " » dans un procès-verbal, « " + y.decision + " » dans l'autre",
+        detail: "COPRO ne tranche pas : il suggère de retenir la décision la plus récente, après retour du syndic sur la discordance.", grave: false,
+        cotes: [{titre: "Procès-verbal 1", texte: (x.objet || "") + " — " + x.decision, src: srcDe(l[i], x.source)}, {titre: "Procès-verbal 2", texte: (y.objet || "") + " — " + y.decision, src: srcDe(l[j], y.source)}]}); }); });
+  return out;
+}
+function avecR2(liste, f){ for(const r of liste){ const v = f(r); if(v) return {v, r}; } return null; }
+
 /* ---------- calcul ---------- */
 function compteurCalcul(){
   const items = [], S = synthese(), R = etat.analyse.reglement;
   const premierF = (liste, f) => { for(const r of liste){ const v = f(r); if(v != null && v !== "") return v; } return null; };
-  const ajoute = (cle, libelle, justifie, piece) => items.push({cle, libelle, etat: justifie ? "justifie" : "sans", piece});
+  /* 11/12/2026 (règle générale de JFD, 16 h 23) : chaque information justifiée cite sa source — nom de la pièce, code, page, extrait exact */
+  const avecR = (liste, f) => { for(const r of liste){ const v = f(r); if(v != null && v !== "") return {v, r}; } return null; };
+  const ajoute = (cle, libelle, justifie, piece, src) => items.push({cle, libelle, etat: justifie ? "justifie" : "sans", piece, src: justifie ? src || null : null});
   // partie copropriété
-  ajoute("copro:syndic", "Syndic et date de sa nomination", !!S.syndic, "Procès-verbal d'assemblée générale");
-  ajoute("copro:ag", "Date de la dernière assemblée générale", !!S.derniereAG, "Procès-verbal de la dernière assemblée générale");
-  ajoute("copro:budget", "Budget annuel", S.budget != null, "Budget prévisionnel ou procès-verbal");
-  ajoute("copro:impayes", "Impayés des copropriétaires", S.impayes != null, "Pièce financière (fiche synthétique, annexes comptables, état daté)");
-  ajoute("copro:procedures", "Procédures en cours", !!(S.pv.length || S.fin.length), "Procès-verbal ou pièce financière");
+  const tous = S.fin.concat(S.pv).sort((a, b) => b.dateTri.localeCompare(a.dateTri));
+  const sy = avecR(tous, r => r.syndic), ag = S.pv.find(r => r.dateTri === S.derniereAG);
+  const bu = avecR(S.fin, r => r.budgetAnnuel && nombre(r.budgetAnnuel.montant)) ? Object.assign(avecR(S.fin, r => r.budgetAnnuel && nombre(r.budgetAnnuel.montant)), {k: "budgetAnnuel"}) : Object.assign(avecR(S.pv, r => r.budget && nombre(r.budget.montant)) || {}, {k: "budget"});
+  const im = avecR(S.fin, r => r.impayesCoproprietaires && nombre(r.impayesCoproprietaires.montant)) ? Object.assign(avecR(S.fin, r => r.impayesCoproprietaires && nombre(r.impayesCoproprietaires.montant)), {k: "impayesCoproprietaires"}) : Object.assign(avecR(S.pv, r => r.impayes && nombre(r.impayes.montant)) || {}, {k: "impayes"});
+  const fo = avecR(S.fin, r => r.fondsTravaux);
+  ajoute("copro:syndic", "Syndic et date de sa nomination", !!S.syndic, "Procès-verbal d'assemblée générale", sy && srcDe(sy.r, sy.r.sources && sy.r.sources.syndic));
+  ajoute("copro:ag", "Date de la dernière assemblée générale", !!S.derniereAG, "Procès-verbal de la dernière assemblée générale", ag && srcDe(ag, ag.sources && ag.sources.dateAssemblee));
+  ajoute("copro:budget", "Budget annuel", S.budget != null, "Budget prévisionnel ou procès-verbal", bu.r && srcDe(bu.r, bu.r.sources && bu.r.sources[bu.k]));
+  ajoute("copro:impayes", "Impayés des copropriétaires", S.impayes != null, "Pièce financière (fiche synthétique, annexes comptables, état daté)", im.r && srcDe(im.r, im.r.sources && im.r.sources[im.k]));
+  ajoute("copro:procedures", "Procédures en cours", !!(S.pv.length || S.fin.length), "Procès-verbal ou pièce financière", {liste: tous.map(r => srcDe(r, null))});
   S.travaux.forEach(t => ajoute("travaux:" + t.ag + ":" + norm(t.objet).slice(0, 40), "Travaux votés le " + frDepuisISO(t.ag) + " : " + (t.objet || "—") + " (financement)",
-    !!(t.echeances.length || (t.financement && t.financement !== "non précisé")), "Appels de fonds ou procès-verbal précisant le financement"));
-  ajoute("copro:fonds", "Fonds de travaux", premierF(S.fin, r => r.fondsTravaux) != null, "Pièce financière (fiche synthétique, état daté)");
+    !!(t.echeances.length || (t.financement && t.financement !== "non précisé")), "Appels de fonds ou procès-verbal précisant le financement", srcDe(S.pv.find(r => r.id === t.piece), t.source)));
+  ajoute("copro:fonds", "Fonds de travaux", premierF(S.fin, r => r.fondsTravaux) != null, "Pièce financière (fiche synthétique, état daté)", fo && srcDe(fo.r, fo.r.sources && fo.r.sources.fondsTravaux));
   // exactitude des tantièmes : contrôle non encore codé, l'information reste sans pièce (même règle que la contenance dans FUSION)
   ajoute("copro:tantiemes-generales", "Exactitude des tantièmes — charges générales", false, "Règlement, modificatifs et état hypothécaire (contrôle des tantièmes)");
   ajoute("copro:tantiemes-speciales", "Exactitude des tantièmes — charges spéciales", false, "Règlement, modificatifs et état hypothécaire (contrôle des tantièmes)");
@@ -1296,14 +1370,16 @@ function compteurCalcul(){
     const q = premierF(S.fin, r => (r.quotePartLot || []).find(x => String(x.lot) === n));
     const imp = premierF(S.fin, r => (r.impayesLot || []).find(x => String(x.lot) === n));
     const appels = S.appels.filter(a => String(a.lot || "") === n);
-    ajoute("lot:" + n + ":consistance", "Lot " + n + " — consistance", !!f.consistance, "Règlement de copropriété et état descriptif de division");
-    ajoute("lot:" + n + ":tantiemes", "Lot " + n + " — tantièmes", !!f.tantiemes, "Règlement de copropriété et état descriptif de division");
-    ajoute("lot:" + n + ":charges", "Lot " + n + " — quote-part de charges annuelles", !!(q && q.chargesAnnuelles != null), "Appel de fonds");
-    ajoute("lot:" + n + ":acquereur", "Lot " + n + " — sommes dues par l'acquéreur", !!(appels.length || eda), "Appels de fonds ou pré-état daté");
-    ajoute("lot:" + n + ":dette", "Lot " + n + " — dette du vendeur", !!(imp || eda), "Pré-état daté ou relevé de compte du copropriétaire");
+    const qR = avecR(S.fin, r => (r.quotePartLot || []).find(x => String(x.lot) === n)), iR = avecR(S.fin, r => (r.impayesLot || []).find(x => String(x.lot) === n));
+    const fs = f.sources || {}, edaR = S.fin.find(r => r.type === "EDA"), apR = appels.length ? S.fin.find(r => r.id === appels[0].piece) : null;
+    ajoute("lot:" + n + ":consistance", "Lot " + n + " — consistance", !!f.consistance, "Règlement de copropriété et état descriptif de division", srcReglement(fs.consistance));
+    ajoute("lot:" + n + ":tantiemes", "Lot " + n + " — tantièmes", !!f.tantiemes, "Règlement de copropriété et état descriptif de division", srcReglement(fs.tantiemes));
+    ajoute("lot:" + n + ":charges", "Lot " + n + " — quote-part de charges annuelles", !!(q && q.chargesAnnuelles != null), "Appel de fonds", qR && srcDe(qR.r, qR.v.source));
+    ajoute("lot:" + n + ":acquereur", "Lot " + n + " — sommes dues par l'acquéreur", !!(appels.length || eda), "Appels de fonds ou pré-état daté", apR ? srcDe(apR, ((apR.appels || []).find(a => String(a.lot || "") === n) || {}).source) : edaR && srcDe(edaR, null));
+    ajoute("lot:" + n + ":dette", "Lot " + n + " — dette du vendeur", !!(imp || eda), "Pré-état daté ou relevé de compte du copropriétaire", iR ? srcDe(iR.r, iR.v.source) : edaR && srcDe(edaR, null));
   });
-  // divergences : aucune détection pour l'instant (voir l'en-tête) ; un objet {cle, libelle, detail, grave, client} par divergence
-  const divergences = [];
+  // divergences (11/12/2026, lot A) : un objet {cle, libelle, detail, grave, cotes} par divergence ; « cotes » = les deux sources côte à côte
+  const divergences = compteurDivergences(S, R);
   divergences.forEach(d => items.push(Object.assign({etat: "divergence"}, d)));
   // gestes : validation à la main (sans pièce) et levée (divergence)
   const G = etat.compteur.gestes || {};
@@ -1368,9 +1444,13 @@ function compteurListes(C){
   });
   const mains = C.items.filter(x => x.geste);
   if(mains.length) h += '<div class="bloc"><div class="tete">Validées à la main ou levées <small>' + mains.length + "</small></div><ul>" + mains.map(x => "<li>" + esc(x.libelle) + ' <span class="main">— ' + esc(x.geste.motif) + " (" + esc(x.geste.par) + ", " + frDepuisISO(x.geste.le.slice(0, 10)) + ')</span> <button class="btn second petit" data-annuler="' + esc(x.cle) + '" type="button">Annuler</button></li>').join("") + "</ul></div>";
+  const just = C.items.filter(x => x.etat === "justifie" && !x.geste);   /* 11/12/2026 : chaque information justifiée et sa source citée */
+  h += '<details class="bloc justif"><summary class="tete">Informations justifiées et leurs sources <small>' + just.length + "</small></summary><ul>"
+    + just.map(x => "<li>" + esc(x.libelle) + (x.src ? '<br><small class="source">' + esc(citer(x.src)) + "</small>" : '<br><small class="source">source non citée par l\'analyse</small>') + "</li>").join("") + "</ul></details>";
   h += "<h4>Sources divergentes (" + C.divs.length + ")</h4>";
   if(!C.divs.length) h += '<p class="aide">Aucune divergence relevée par COPRO à ce jour.</p>';
-  C.divs.forEach(x => { h += '<div class="bloc"><div class="tete"><span class="pastille-c ' + (x.grave ? "grave" : "ordinaire") + '"></span>' + esc(x.libelle) + '<button class="btn second petit" data-lever="' + esc(x.cle) + '" type="button">Lever</button></div>' + (x.detail ? "<p style=\"margin:4px 0 0\">" + esc(x.detail) + "</p>" : "") + "</div>"; });
+  C.divs.forEach(x => { h += '<div class="bloc"><div class="tete"><span class="pastille-c ' + (x.grave ? "grave" : "ordinaire") + '"></span>' + esc(x.libelle) + '<button class="btn second petit" data-lever="' + esc(x.cle) + '" type="button">Lever</button></div>'
+      + (x.cotes ? '<div class="cotes">' + x.cotes.map(c => '<div><b>' + esc(c.titre) + "</b><div>" + esc(c.texte || "—") + '</div><small>' + esc(citer(c.src)) + "</small></div>").join("") + "</div>" : "") + (x.detail ? "<p style=\"margin:4px 0 0\">" + esc(x.detail) + "</p>" : "") + "</div>"; });
   const z = $("listes-compteur"); z.innerHTML = h;
   z.querySelectorAll("[data-main]").forEach(b => b.onclick = () => compteurGeste(b.dataset.main, "main"));
   z.querySelectorAll("[data-lever]").forEach(b => b.onclick = () => compteurGeste(b.dataset.lever, "levee"));
