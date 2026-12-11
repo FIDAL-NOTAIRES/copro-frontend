@@ -834,7 +834,11 @@ async function preparerEnvois(tout){
     const lotsTxt = extraitsLots(texte);
     envois.push({nature:"reglement", partie:1, zones, sansTexte, texte: blocs.slice(0, moitie).join("\n\n"), nom:"règlement (zones 1/2)"});
     envois.push({nature:"reglement", partie:2, zones, sansTexte, texte: blocs.slice(moitie).join("\n\n") + (lotsTxt.length ? "\n\n### EXTRAITS DE L'ÉTAT DESCRIPTIF POUR LES LOTS\n" + lotsTxt.join("\n\n") : ""), nom:"règlement (zones 2/2 et lots)"});
+    /* 11/12/2026 (lot B) : état descriptif COMPLET (tous les lots) + modificatifs, pour le contrôle des tantièmes */
+    const edd = texteEDD(texte);
+    if(edd) envois.push({nature:"edd", texte: edd, nom:"état descriptif complet (contrôle des tantièmes)"});
   }
+  if(tout || !etat.analyse.ehf) await lireEHF();   // lecture locale, rien n'est envoyé
   const autres = etat.pieces.filter(p => (p.type === "PVAG" || NATURE_FIN.includes(p.type)) && (tout || !etat.analyse.pieces[p.id]));
   for(const p of autres){
     progres("Lecture de " + p.nom + "…");
@@ -865,7 +869,8 @@ async function lancerAnalyse(tout){
         const corps = {nature: e.nature, contexte: {nom: e.nom, lots}};
         if(e.texte) corps.texte = e.texte; else corps.pages = await imagesPdf(e.blob, e.images);
         const r = await appelAnalyse(corps);
-        if(e.nature === "reglement"){
+        if(e.nature === "edd"){ etat.analyse.edd = Object.assign({maj: new Date().toISOString()}, r); }
+        else if(e.nature === "reglement"){
           e.zones.forEach(z => reglement.modes[z.id] = z.mode);
           reglement.sansTexte = e.sansTexte;
           (r.zones || []).forEach(z => { if(z && z.id) reglement.zones[z.id] = z; });
@@ -1279,6 +1284,71 @@ $("btn-charge").addEventListener("click", () => {
   enregistrer(); if(chargeAfficher()) rendre();
 });
 
+/* ---------- contrôle des tantièmes (11/12/2026, lot B ; arbitrages du 26/09) ----------
+   Deux voyants (charges générales, charges spéciales), sous-voyants du critère « documentation lacunaire ». VERT : le compte tombe
+   juste ET la série des actes est complète ; ORANGE : série non établie (pas d'état hypothécaire) ou incomplète (un modificatif visé
+   à l'état hypothécaire n'est pas déposé) ; ROUGE : série complète et le compte ne tombe pas juste — divergence grave. La complétude
+   n'est établie QUE par l'état hypothécaire : aucune validation manuelle (garde-fou du 26/09). */
+function texteEDD(texte){
+  const t = sansAccent(texte).toLowerCase(), morceaux = [];
+  // acte d'origine : à partir de la première mention de l'état descriptif suivie de nombreux « lot »
+  let i = -1, re = /etat descriptif de division/g, m;
+  while((m = re.exec(t))){ const suite = t.slice(m.index, m.index + 6000); if((suite.match(/\blots?\b/g) || []).length >= 6){ i = m.index; break; } }
+  if(i < 0) return null;
+  morceaux.push(enTete(texte, i) + texte.slice(i, i + 70000));
+  // modificatifs : chaque acte « MODIFICATIF » du texte réuni, autour de ses mentions de lots et de tantièmes
+  const reM = /\n===== MODIFICATIF — [^\n]*/g; let mm;
+  while((mm = reM.exec(texte))){ const fin = texte.indexOf("\n===== ", mm.index + 5); morceaux.push(texte.slice(mm.index + 1, Math.min(fin > 0 ? fin : texte.length, mm.index + 15000))); }
+  return morceaux.join("\n\n").slice(0, 115000);
+}
+async function lireEHF(){
+  const ehf = etat.pieces.filter(p => p.type === "EHF"); const out = {};
+  for(const p of ehf){
+    progres("Lecture de l'état hypothécaire " + p.nom + " (sur ce poste)…");
+    const l = await textePdf(await driveTelecharger(p.id), 120), trouves = [];
+    l.texte.split(/\[\[page (\d+)\]\]/).forEach((bloc, k, tab) => { if(k % 2 === 0) return; const page = Number(bloc), txt = tab[k + 1] || "", tn = sansAccent(txt).toLowerCase();
+      const re = /modificatif|modification (?:de l.)?(?:etat descriptif|reglement)|etat descriptif de division/g; let m;
+      while((m = re.exec(tn))){ const a = Math.max(0, m.index - 160), b = Math.min(txt.length, m.index + 200), fen = txt.slice(a, b);
+        const dates = (fen.match(/\b\d{2}\/\d{2}\/\d{4}\b/g) || []).map(isoDepuisFr).filter(Boolean);
+        const modif = /modificatif|modification/.test(tn.slice(m.index, m.index + 40));
+        trouves.push({page, modif, dates, extrait: fen.replace(/\s+/g, " ").trim().split(" ").slice(0, 30).join(" ")}); } });
+    out[p.id] = {nom: p.nom, lu: new Date().toISOString(), mentions: trouves, texte: l.texte.replace(/\s/g, "").length > 200};
+  }
+  etat.analyse.ehf = out; progres("");
+}
+function serieActes(){
+  const ehf = etat.analyse.ehf || {}, lus = Object.values(ehf).filter(x => x.texte);
+  if(!etat.pieces.some(p => p.type === "EHF")) return {etablie: false, motif: "aucun état hypothécaire déposé : la complétude de la série des actes n'est pas établie"};
+  if(!lus.length) return {etablie: false, motif: "état hypothécaire déposé mais non lu (scan sans texte, ou analyse à relancer)"};
+  const rcpm = etat.pieces.filter(p => p.type === "RCPM"), datesRcpm = new Set(rcpm.map(p => p.date).filter(Boolean));
+  const modifs = []; lus.forEach(x => x.mentions.filter(m => m.modif).forEach(m => modifs.push(Object.assign({piece: x.nom}, m))));
+  const manquants = modifs.filter(m => !m.dates.some(d => datesRcpm.has(d)));
+  const vus = new Map(); manquants.forEach(m => { const k = m.dates.join(",") || m.extrait.slice(0, 40); if(!vus.has(k)) vus.set(k, m); });
+  if(vus.size) return {etablie: false, incomplete: true, manquants: [...vus.values()], motif: vus.size + " modificatif" + (vus.size > 1 ? "s" : "") + " visé" + (vus.size > 1 ? "s" : "") + " à l'état hypothécaire non déposé" + (vus.size > 1 ? "s" : "")};
+  return {etablie: true, modifs: modifs.length, motif: "série complète : " + (modifs.length ? modifs.length + " mention" + (modifs.length > 1 ? "s" : "") + " de modificatif à l'état hypothécaire, toutes déposées" : "aucun modificatif visé à l'état hypothécaire")};
+}
+function controleTantiemes(){
+  const E = etat.analyse.edd, rcp = etat.pieces.some(p => p.type === "RCP"), serie = serieActes();
+  const base = {serie, src: E ? srcReglement((E.sources || {}).totaux || (E.sources || {}).tableau) : null};
+  if(!rcp) return {gen: Object.assign({etat: "sans", note: "contrôle impossible : règlement de copropriété non déposé"}, base), spe: Object.assign({etat: "sans", note: "contrôle impossible : règlement de copropriété non déposé"}, base)};
+  if(!E || !Array.isArray(E.lots) || !E.lots.length) return {gen: Object.assign({etat: "sans", note: "état descriptif complet non lu : lancer l'analyse"}, base), spe: Object.assign({etat: "sans", note: "état descriptif complet non lu : lancer l'analyse"}, base)};
+  const num = v => { const n = Number(String(v == null ? "" : v).replace(/\s/g, "").replace(",", ".")); return isFinite(n) ? n : null; };
+  const somme = E.lots.reduce((t, l) => t + (num(l.generaux) || 0), 0), totG = E.totaux && num(E.totaux.generaux);
+  const verdict = (juste, calcul) => {
+    if(E.complet === false) return {etat: "sans", note: calcul + " ; texte de l'état descriptif incomplet ou coupé : contrôle à refaire sur la pièce"};
+    if(!serie.etablie) return {etat: "sans", note: calcul + " ; " + serie.motif + (juste ? "" : " — l'écart peut venir d'un modificatif manquant")};
+    return juste ? {etat: "justifie", note: calcul + " ; " + serie.motif} : {etat: "grave", note: calcul + " ; " + serie.motif + " : la discordance persiste, vraie anomalie"};
+  };
+  const gen = totG == null ? {etat: "sans", note: "total des tantièmes généraux non annoncé par le règlement (somme des lots : " + somme + ")"}
+    : verdict(Math.abs(somme - totG) < 1e-6, "somme des " + E.lots.length + " lots : " + somme + " pour un total annoncé de " + totG);
+  const cles = Object.keys((E.totaux && E.totaux.speciaux) || {});
+  let spe;
+  if(!cles.length) spe = verdict(true, "aucune charge spéciale annoncée au règlement");
+  else { const ecarts = cles.map(k => ({k, tot: num(E.totaux.speciaux[k]), som: E.lots.reduce((t, l) => t + (num((l.speciaux || {})[k]) || 0), 0)})).filter(x => x.tot != null && Math.abs(x.som - x.tot) > 1e-6);
+    spe = verdict(!ecarts.length, ecarts.length ? "clé(s) qui ne tombent pas juste : " + ecarts.map(x => x.k + " " + x.som + "/" + x.tot).join(", ") : cles.length + " clé(s) de charges spéciales qui tombent juste"); }
+  return {gen: Object.assign(gen, base), spe: Object.assign(spe, base)};
+}
+
 /* ---------- sources et divergences (11/12/2026, lot A) ---------- */
 // Règle générale de JFD (11/12/2026, 16 h 23) : chaque source est visée par le NOM DE LA PIÈCE, son CODE DE NOMMAGE, la PAGE et
 // l'EXTRAIT EXACT entre guillemets. L'analyse rend page et extrait ; la pièce et son code viennent du dépôt.
@@ -1341,7 +1411,7 @@ function avecR2(liste, f){ for(const r of liste){ const v = f(r); if(v) return {
 
 /* ---------- calcul ---------- */
 function compteurCalcul(){
-  const items = [], S = synthese(), R = etat.analyse.reglement;
+  const items = [], S = synthese(), R = etat.analyse.reglement, divTantiemes = [];
   const premierF = (liste, f) => { for(const r of liste){ const v = f(r); if(v != null && v !== "") return v; } return null; };
   /* 11/12/2026 (règle générale de JFD, 16 h 23) : chaque information justifiée cite sa source — nom de la pièce, code, page, extrait exact */
   const avecR = (liste, f) => { for(const r of liste){ const v = f(r); if(v != null && v !== "") return {v, r}; } return null; };
@@ -1361,8 +1431,13 @@ function compteurCalcul(){
     !!(t.echeances.length || (t.financement && t.financement !== "non précisé")), "Appels de fonds ou procès-verbal précisant le financement", srcDe(S.pv.find(r => r.id === t.piece), t.source)));
   ajoute("copro:fonds", "Fonds de travaux", premierF(S.fin, r => r.fondsTravaux) != null, "Pièce financière (fiche synthétique, état daté)", fo && srcDe(fo.r, fo.r.sources && fo.r.sources.fondsTravaux));
   // exactitude des tantièmes : contrôle non encore codé, l'information reste sans pièce (même règle que la contenance dans FUSION)
-  ajoute("copro:tantiemes-generales", "Exactitude des tantièmes — charges générales", false, "Règlement, modificatifs et état hypothécaire (contrôle des tantièmes)");
-  ajoute("copro:tantiemes-speciales", "Exactitude des tantièmes — charges spéciales", false, "Règlement, modificatifs et état hypothécaire (contrôle des tantièmes)");
+  { const T = controleTantiemes();   /* 11/12/2026, lot B */
+    [["generales", "charges générales", T.gen], ["speciales", "charges spéciales", T.spe]].forEach(([k, lib, v]) => {
+      const cle = "copro:tantiemes-" + k, libelle = "Exactitude des tantièmes — " + lib;
+      if(v.etat === "grave") divTantiemes.push({cle, libelle: libelle + " : le compte ne tombe pas juste, série des actes complète", detail: v.note, grave: true,
+        cotes: [{titre: "État descriptif (après modificatifs)", texte: v.note, src: v.src}, {titre: "État hypothécaire", texte: v.serie.motif, src: null}]});
+      else { items.push({cle, libelle, etat: v.etat, piece: v.serie && v.serie.incomplete ? "Modificatif du règlement visé à l'état hypothécaire" : !etat.pieces.some(p => p.type === "EHF") ? "État hypothécaire (complétude de la série des modificatifs)" : "Règlement, modificatifs et état hypothécaire (contrôle des tantièmes)",
+        src: v.etat === "justifie" ? v.src : null, note: v.note, sansMain: true}); } }); }
   // par lot
   const eda = etat.pieces.some(p => p.type === "EDA" && etat.analyse.pieces[p.id]);
   etat.lots.forEach(l => {
@@ -1379,11 +1454,11 @@ function compteurCalcul(){
     ajoute("lot:" + n + ":dette", "Lot " + n + " — dette du vendeur", !!(imp || eda), "Pré-état daté ou relevé de compte du copropriétaire", iR ? srcDe(iR.r, iR.v.source) : edaR && srcDe(edaR, null));
   });
   // divergences (11/12/2026, lot A) : un objet {cle, libelle, detail, grave, cotes} par divergence ; « cotes » = les deux sources côte à côte
-  const divergences = compteurDivergences(S, R);
+  const divergences = compteurDivergences(S, R).concat(divTantiemes);
   divergences.forEach(d => items.push(Object.assign({etat: "divergence"}, d)));
   // gestes : validation à la main (sans pièce) et levée (divergence)
   const G = etat.compteur.gestes || {};
-  items.forEach(x => { const g = G[x.cle]; if(g && ((g.type === "main" && x.etat === "sans") || (g.type === "levee" && x.etat === "divergence"))){ x.geste = g; x.etatInitial = x.etat; x.etat = "justifie"; } });
+  items.forEach(x => { const g = G[x.cle]; if(g && ((g.type === "main" && x.etat === "sans" && !x.sansMain) || (g.type === "levee" && x.etat === "divergence"))){ x.geste = g; x.etatInitial = x.etat; x.etat = "justifie"; } });
   const total = items.length, justifies = items.filter(x => x.etat === "justifie").length;
   const sans = items.filter(x => x.etat === "sans"), divs = items.filter(x => x.etat === "divergence").sort((a, b) => (b.grave ? 1 : 0) - (a.grave ? 1 : 0));
   return {items, total, sans, divs, pct: total ? Math.floor(justifies / total * 100) : 0, incompletes: sans.length + divs.length, divergences: divs.length,
@@ -1440,13 +1515,13 @@ function compteurListes(C){
   compteurParPiece(C).forEach(g => {
     const r = rec[norm(g.piece)];
     h += '<div class="bloc"><div class="tete">' + esc(g.piece) + " <small>" + g.items.length + " information" + (g.items.length > 1 ? "s" : "") + (r ? " — réclamée le " + frDepuisISO(r.le) + ", à " + esc(r.a) : "") + '</small><button class="btn second petit" data-reclamer="' + esc(g.piece) + '" type="button">Réclamer</button></div><ul>'
-      + g.items.map(x => "<li>" + esc(x.libelle) + ' <button class="btn second petit" data-main="' + esc(x.cle) + '" type="button">Valider à la main</button></li>').join("") + "</ul></div>";
+      + g.items.map(x => "<li>" + esc(x.libelle) + (x.note ? '<br><small class="source">' + esc(x.note) + "</small>" : "") + (x.sansMain ? ' <small class="source">(pas de validation à la main : seule la série complète établie par l\'état hypothécaire le permet)</small>' : ' <button class="btn second petit" data-main="' + esc(x.cle) + '" type="button">Valider à la main</button>') + "</li>").join("") + "</ul></div>";
   });
   const mains = C.items.filter(x => x.geste);
   if(mains.length) h += '<div class="bloc"><div class="tete">Validées à la main ou levées <small>' + mains.length + "</small></div><ul>" + mains.map(x => "<li>" + esc(x.libelle) + ' <span class="main">— ' + esc(x.geste.motif) + " (" + esc(x.geste.par) + ", " + frDepuisISO(x.geste.le.slice(0, 10)) + ')</span> <button class="btn second petit" data-annuler="' + esc(x.cle) + '" type="button">Annuler</button></li>').join("") + "</ul></div>";
   const just = C.items.filter(x => x.etat === "justifie" && !x.geste);   /* 11/12/2026 : chaque information justifiée et sa source citée */
   h += '<details class="bloc justif"><summary class="tete">Informations justifiées et leurs sources <small>' + just.length + "</small></summary><ul>"
-    + just.map(x => "<li>" + esc(x.libelle) + (x.src ? '<br><small class="source">' + esc(citer(x.src)) + "</small>" : '<br><small class="source">source non citée par l\'analyse</small>') + "</li>").join("") + "</ul></details>";
+    + just.map(x => "<li>" + esc(x.libelle) + (x.note ? '<br><small class="source">' + esc(x.note) + "</small>" : "") + (x.src ? '<br><small class="source">' + esc(citer(x.src)) + "</small>" : '<br><small class="source">source non citée par l\'analyse</small>') + "</li>").join("") + "</ul></details>";
   h += "<h4>Sources divergentes (" + C.divs.length + ")</h4>";
   if(!C.divs.length) h += '<p class="aide">Aucune divergence relevée par COPRO à ce jour.</p>';
   C.divs.forEach(x => { h += '<div class="bloc"><div class="tete"><span class="pastille-c ' + (x.grave ? "grave" : "ordinaire") + '"></span>' + esc(x.libelle) + '<button class="btn second petit" data-lever="' + esc(x.cle) + '" type="button">Lever</button></div>'
@@ -1465,6 +1540,7 @@ function compteurListes(C){
 }
 function compteurGeste(cle, type){
   const C = compteurCalcul(), x = C.items.find(i => i.cle === cle); if(!x) return;
+  if(type === "main" && x.sansMain){ signaler("Pas de validation à la main pour l'exactitude des tantièmes : seule la série complète établie par l'état hypothécaire le permet.", true); return; }
   if(type === "levee" && x.grave && !(estNotaire() || estAdmin())){ signaler("Une divergence grave ne peut être levée que par le notaire en charge ou l'administrateur.", true); return; }
   const motif = motifObligatoire(type === "main" ? "Valider à la main « " + x.libelle + " » : motif (une ligne)" : "Lever « " + x.libelle + " » : explication retenue (une ligne)");
   if(!motif) return;
