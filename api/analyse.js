@@ -320,10 +320,15 @@ async function synthese(req, res, q) {
     const s = d.resume && typeof d.resume === 'object' ? d.resume : {};
     if (!estAssocie(s.notaire)) continue;
     n++; pAssocie = pAssocie || s.notaire;
+    // 11/12/2026 (voie allégée retenue par JFD) : le résumé est celui de la dernière ouverture ; sa date est dite dès qu'il a
+    // plus d'un jour, pour qu'aucun chiffre ancien ne passe pour frais (COPRO garde ses pièces au Drive du client : le
+    // serveur ne peut rien recalculer seul)
+    const age = Date.now() - new Date(d.maj).getTime();
+    const au = age > 86400000 ? ' (au ' + String(new Date(d.maj).getUTCDate()).padStart(2, '0') + '/' + String(new Date(d.maj).getUTCMonth() + 1).padStart(2, '0') + ')' : '';
     const m = [];
-    if (s.analyse && s.pc != null) m.push('justificatifs à ' + s.pc + ' %'); else m.push('analyse non commencée');
-    if (s.grave) m.push(plur(s.grave, 'divergence grave', 'divergences graves'));
-    if (s.pieces) m.push(plur(s.pieces, 'pièce à obtenir', 'pièces à obtenir'));
+    if (s.analyse && s.pc != null) m.push('justificatifs à ' + s.pc + ' %' + au); else m.push('analyse non commencée');
+    if (s.grave) m.push(plur(s.grave, 'divergence grave', 'divergences graves') + au);
+    if (s.pieces) m.push(plur(s.pieces, 'pièce à obtenir', 'pièces à obtenir') + au);
     if (s.accord === 'demande') m.push('accord du notaire en attente');
     const ligne = m.join(', ') + (s.kivia ? ' — Kivia ' + s.kivia : '');
     const points = [...(Array.isArray(s.points) ? s.points : []), ...(s.pieces ? [plur(s.pieces, 'pièce à obtenir', 'pièces à obtenir')] : [])];
