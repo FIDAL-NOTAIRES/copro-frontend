@@ -185,6 +185,22 @@ Structure attendue :
 
 "resolutions" : toutes les résolutions, dans l'ordre. "lots" d'une résolution : les lots expressément visés, sinon []. "procedures" : tout litige, procédure judiciaire, expertise ou recouvrement contentieux mentionné, avec son état à la date de l'assemblée.`,
 
+  edd: COMMUN + `
+
+Tu reçois l'ÉTAT DESCRIPTIF DE DIVISION d'une copropriété (tableau ou liste des lots) et, le cas échéant, les MODIFICATIFS qui l'ont changé. But : contrôler que les tantièmes des lots tombent juste sur le total du règlement. Donne l'état APRÈS application des modificatifs reçus, dans l'ordre chronologique.
+
+Structure attendue :
+{
+  "lots": [{"numero": "12", "generaux": 125, "speciaux": {"ascenseur": 40, "bâtiment A": 210}}],
+  "totaux": {"generaux": 10000, "speciaux": {"ascenseur": 1000, "bâtiment A": 5000}},
+  "sources": {"totaux": {"piece": "...", "page": 12, "extrait": "..."}, "tableau": {"piece": "...", "page": 10, "extrait": "..."}},
+  "actes": [{"piece": "nom de la pièce", "nature": "origine" | "modificatif", "date": "JJ/MM/AAAA" | null, "lotsModifies": ["12", "13"]}],
+  "complet": true | false,
+  "remarques": "phrase courte ou null"
+}
+
+"lots" : TOUS les lots de l'état descriptif, sans en omettre, avec leurs tantièmes de charges générales (quote-part des parties communes générales) en nombre, et leurs tantièmes de charges spéciales par clé (bâtiment, escalier, ascenseur, chauffage…) ; {} si aucune. "totaux" : les totaux ANNONCÉS par le règlement (ex. 10 000 / 10 000), PAS une somme que tu calcules ; null si le règlement n'en annonce pas. "complet" : false si le texte reçu est coupé ou si des lots manquent visiblement (numérotation interrompue). Ne calcule aucune somme : le contrôle est fait ensuite par le code.`,
+
   financier: COMMUN + `
 
 Tu reçois une pièce financière de copropriété : appel de fonds, état daté ou pré-état daté, mise en demeure ou relance pour impayés, budget prévisionnel ou comptes approuvés, ou fiche synthétique.
@@ -228,7 +244,7 @@ async function analyser(res, corps, courriel) {
   const r = await fetch(API, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-api-key': cle, 'anthropic-version': '2023-06-01' },
-    body: JSON.stringify({ model: modele, max_tokens: 8000, system: consigne, messages: [{ role: 'user', content: contenu }] })
+    body: JSON.stringify({ model: modele, max_tokens: corps.nature === 'edd' ? 16000 : 8000, system: consigne, messages: [{ role: 'user', content: contenu }] })
   });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) return res.status(502).json({ erreur: 'Anthropic — ' + ((j && j.error && j.error.message) || `HTTP ${r.status}`) });
