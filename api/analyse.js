@@ -372,9 +372,29 @@ async function synthese(req, res, q) {
   });
 }
 
+// ---- appel depuis FUSION (12/12/2026, lot 2 « FUSION fait lire les PV par COPRO ») ----
+// FUSION appelle cette fonction depuis le navigateur, avec le même jeton Google : on ouvre
+// la porte à son adresse (et à ses adresses de prévisualisation), rien d'autre. Le contrôle
+// du compte (COPRO_AUTORISES) reste le même. COPRO_ORIGINES facultatif : autres adresses admises.
+const ORIGINES_DEFAUT = ['https://fusion-three-kappa.vercel.app'];
+function origineAdmise(o) {
+  if (!o) return false;
+  const liste = ORIGINES_DEFAUT.concat(String(process.env.COPRO_ORIGINES || '').split(/[,;\s]+/).map((x) => x.trim().replace(/\/+$/, '')).filter(Boolean));
+  return liste.includes(o) || /^https:\/\/fusion-[a-z0-9-]+-jean-francoisdumetz-7391s-projects\.vercel\.app$/.test(o);
+}
+
 export default async function handler(req, res) {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
+  const origine = req.headers && req.headers.origin;
+  if (origineAdmise(origine)) {
+    res.setHeader('Access-Control-Allow-Origin', origine);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Max-Age', '600');
+  }
+  if (req.method === 'OPTIONS') return res.status(origineAdmise(origine) ? 204 : 403).end();
   try {
     // synthèse du jeudi : lue par la tâche planifiée avec sa clé
     if (req.method === 'GET' && String((req.query || {}).synthese || '') === '1') return await synthese(req, res, req.query);
